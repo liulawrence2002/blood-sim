@@ -11,7 +11,7 @@ runs under Blood's `Space` trait with no allocation.
 | --- | --- | --- | --- | --- | --- | --- |
 | Fixed-step explicit | Euler, midpoint, RK4 | - | `Rk4` | many steppers, `integrate_const` / `integrate_n_steps` | adaptive off on applicable methods | ARKStep / ERKStep fixed step |
 | Adaptive non-stiff | DOPRI5 5(4), DOP853 8(5,3) | RK23, RK45, DOP853 | Dopri5, Dop853 | controlled RK (Dopri5, Cash-Karp, ...) | Tsit5, Vern7/9, DOP853 and more | ARKStep / ERKStep explicit |
-| Stiff / implicit | ROS23 prototype on `feat/stiff-spike`, not shipped | Radau IIA 5, BDF 1-5, LSODA | - | Rosenbrock4, implicit Euler | Rodas5P, KenCarp4, ... | CVODE BDF/Adams, ARKODE DIRK/IMEX |
+| Stiff / implicit | ROS23 (modified Rosenbrock order 2, L-stable; direct `Implicit<M>` or matrix-free BiCGSTAB) | Radau IIA 5, BDF 1-5, LSODA | - | Rosenbrock4, implicit Euler | Rodas5P, KenCarp4, ... | CVODE BDF/Adams, ARKODE DIRK/IMEX |
 | Per-component tolerances | yes (`Space.scaled_error`) | array-like `rtol`/`atol` | scalar | vector error norms | element-wise | WRMS norms |
 | Controller | PI (default) or I, Hairer-style initial step, `dt0` override | I-controller + initial-step heuristic | PI beta, auto `h` | controlled RK steppers | adaptive controllers | pluggable `SUNAdaptController` |
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dop853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
@@ -50,9 +50,9 @@ runs under Blood's `Space` trait with no allocation.
 - **SUNDIALS CVODE/ARKODE**: the stiff reference. CVODE uses variable-order BDF/Adams with
   Newton iterations and preconditioned Krylov or direct linear solvers; ARKODE adds
   explicit/implicit-EXplicit Runge-Kutta, `SPRKStep` for symplectic systems, rootfinding and
-  Hermite/Lagrange dense output. The ROS23 spike on `feat/stiff-spike` uses forward-difference
-  Jacobians for `f64`/`DVec2`/`DVec3` and a matrix-free BiCGSTAB path for `InnerProduct` states
-  as a small first step toward this.
+  Hermite/Lagrange dense output. `sim.ros23` and `sim.ros23_jf` (docs/STIFF.md) are the small
+  first step toward this: L-stable order-2 Rosenbrock with forward-difference Jacobians for
+  `f64`/`DVec2`/`DVec3` and a matrix-free BiCGSTAB path for `InnerProduct` states.
 
 ## Measured notes (worker runs on baseline `b204cfb`, v0.3.0)
 
@@ -60,10 +60,10 @@ runs under Blood's `Space` trait with no allocation.
   `[0, 1]`; 56 vs 802 accepted steps on the harmonic oscillator over `[0, 10]`. DOP853 fixed-step
   error ratios were about 237 for `N = 4` vs `8`, and dense-output interpolation error ratios
   about 263 on halving `dt` (order 8).
-- Stiff prototype: on `y' = -1e5 (y - cos t) + sin t` over `[0, 1]` ROS23 used 642 steps vs
-  30,223 for DOPRI5; at tight tolerance (`rtol = 1e-8`, `lambda = -1000`) ROS23 used 2150 steps
-  vs 737 for DOPRI5. See `STIFF_DESIGN.md` on `feat/stiff-spike` for the full tables and
-  negative results.
+- Stiff solver: on `y' = -1e5 (y - cos t) + sin t` over `[0, 1]` at `rtol = 1e-6` ROS23 used
+  about 645 steps vs about 30,000 for DOPRI5 (current v0.7.0 build); at tight tolerance
+  (`rtol = 1e-8`, `lambda = -1000`) ROS23 used 2150 steps vs 737 for DOPRI5. See
+  [STIFF.md](STIFF.md) for the full tables and limitations.
 
 ## Sources
 

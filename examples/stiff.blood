@@ -1,0 +1,16 @@
+/// Stiff Prothero-Robinson problem: ROS23 keeps a bounded step count where DOPRI5 struggles.
+///
+/// Run from the repository root: `blood run examples.stiff.main`
+namespace examples.stiff
+
+fn prothero(t: f64, y: f64) -> f64 {
+    -100000.0 * (y - std.f64.cos(t)) - std.f64.sin(t)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let stiff = sim.ros23(prothero, 0.0, 1.0, 1.0, options)
+    let explicit = sim.rk45(prothero, 0.0, 1.0, 1.0, options)
+    std.sys.Stdio.write_out("ros23: steps=${stiff.steps} rejected=${stiff.rejected} error=${std.f64.abs(stiff.state - std.f64.cos(1.0))}\n")?
+    std.sys.Stdio.write_out("rk45:  steps=${explicit.steps} rejected=${explicit.rejected}\n")?
+}

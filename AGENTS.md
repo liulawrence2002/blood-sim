@@ -12,6 +12,7 @@ Layout:
 - `src/ode.blood` — fixed-step `euler_step`, `midpoint_step`, `rk4_step`.
 - `src/adaptive.blood` — Dormand-Prince 5(4): `Options` (rtol/atol/dt_max/dt0/max_steps/pi), `Dense<S>`, `Step<S>`, `rk45_step`, `Report<S>`, `StopReason`, `rk45`. PI/I controller (`step_factor`), Hairer-style automatic first step (`first_step` returning `FirstStep { dt, probes }`), FSAL reuse via `rk45_attempt(f, t, y, h, k1, options, err_prev)`, forward/backward time, finite `dt_next` cap, immediate `NonFinite` stop, exact `nfev`.
 - `src/dop853.blood` — Dormand-Prince 8(5,3): `Dense853<S>`, `Step853<S>`, `rk853_step`, `rk853`. Coefficients generated and bit-verified against SciPy (`dop853_coefficients.py`, pinned in header); reuses `Options`, `Report`, `first_step`, `cap_step`, `finite`; exponent `-1/8` plus PI when `options.pi`.
+- `src/stiff.blood` — `InnerProduct`, `Implicit<M>` (`factor` returns `(Option<M>, calls)`), `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23` (direct factor for `f64`/`DVec2`/`DVec3`), `ros23_jf_step`, `ros23_jf` (matrix-free BiCGSTAB for `InnerProduct` states). Shares `Options`/`Report`/`StopReason`/`nfev`/`first_step`/`cap_step`/PI controller; see `docs/STIFF.md`.
 - `src/events.blood` — terminal events on dense output: `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>` (with `stop`/`nfev`), `locate_event`, `rk45_event` (forward only).
 - `src/hybrid.blood` — hybrid callbacks: `EventAction<S>`, `HybridReport<S>` (with `stop`/`nfev`), `rk45_hybrid` (Continue/Stop/Reset, root-at-start probe `HYBRID_PROBE` via dense output).
 - `src/observe.blood` — `rk45_each` (forward/backward accepted-step observer, same controllers/diagnostics as `rk45`).
@@ -19,10 +20,11 @@ Layout:
 - `src/mechanics.blood` — `Particle<S>` (`pos`/`vel`, a `Space`; scaled error is max of position and velocity measures), `Particle.at/new/derivative/hermite/kinetic_energy`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step`. Hermite: position `O(dt^4)`, velocity `O(dt^3)` off center.
 - `src/nbody.blood` — `Body<S>` (`mass`, `particle`), `Body.at/new`, `nbody_accel`, `nbody_step` (kick-drift-kick pairwise gravity, in-place), `nbody_energy`. Requires finite non-negative `g`/`softening`; zero-separation pairs with zero softening skipped; allocation-free.
 - `src/bench.blood` — `bench_*` functions for `blood bench` (RK4, DOPRI5, DOP853, Verlet, Yoshida-4, N-body). Verify with `blood bench -k bench_ --samples 1 --warmup-ms 10 --min-ms 10`.
-- `src/tests/*_tests.blood` — hermetic tests in `namespace sim.tests`. Shared helpers: `near` (ode_tests), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field` (adaptive_tests), `harmonic_accel`/`harmonic_field`/`forced_accel` (mechanics_tests). Feature helpers are prefixed (`dop853_`, `hybrid_`, `nbody_`).
-- `examples/` — separate workspace member (`examples.orbit`, `examples.bounce`, `examples.lorenz`, `examples.nbody`); run with `blood run examples.orbit.main` etc. Run examples after changing drivers.
-- `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md, LOOP.md (autonomous loop protocol), ISSUES.md (issue ledger and run log). Update CHANGELOG.md and README.md for user-facing changes; follow docs/LOOP.md when running a goal-loop issue.
-- `STIFF_DESIGN.md` and the ROS23 prototype live on branch `feat/stiff-spike`, not in this package surface.
+- `src/tests/*_tests.blood` — hermetic tests in `namespace sim.tests`. Shared helpers: `near` (ode_tests), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field` (adaptive_tests), `harmonic_accel`/`harmonic_field`/`forced_accel` (mechanics_tests). Feature helpers are prefixed (`dop853_`, `hybrid_`, `nbody_`, `stiff_`).
+- `examples/` — separate workspace member (`examples.orbit`, `examples.bounce`, `examples.lorenz`, `examples.nbody`, `examples.stiff`); run with `blood run examples.orbit.main` etc. Run examples after changing drivers.
+- `examples/stiff.blood` — ROS23 vs DOPRI5 on Prothero-Robinson; run with `blood run examples.stiff.main`.
+- `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md, STIFF.md (ROS23 method notes, measured table, limits), LOOP.md (autonomous loop protocol), ISSUES.md (issue ledger and run log). Update CHANGELOG.md and README.md for user-facing changes; follow docs/LOOP.md when running a goal-loop issue.
+- Do not edit `feat/stiff-spike` from main work; its prototype is now promoted into `src/stiff.blood`.
 
 Style notes:
 - Integrators are generic over `S: Space + Copy`; use method syntax on `Space` values

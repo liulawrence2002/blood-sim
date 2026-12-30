@@ -20,6 +20,7 @@ blood run examples.orbit.main
 blood run examples.bounce.main
 blood run examples.lorenz.main
 blood run examples.nbody.main
+blood run examples.stiff.main
 blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 ```
 
@@ -27,8 +28,8 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 
 - `src/` holds the library modules (namespace `sim`). `src/tests/` holds the hermetic tests in
   `namespace sim.tests`. `src/bench.blood` holds the `bench_*` functions discovered by
-  `blood bench`; `src/times.blood` and `src/nbody.blood` are leaf modules that build on the
-  shared helpers without changing them.
+  `blood bench`; `src/times.blood`, `src/nbody.blood` and `src/stiff.blood` build on the shared
+  helpers without changing them. Stiff method notes and limits live in `docs/STIFF.md`.
 - `adaptive.blood` owns `Options`, `Report`, `StopReason`, `step_factor`, `first_step`,
   `cap_step`, `rk45_attempt` and the DOPRI5 driver. `observe.blood`, `events.blood`,
   `hybrid.blood` and `dop853.blood` reuse those private helpers; signature changes must update
@@ -86,6 +87,7 @@ blood pkg add math   # only if the consumer names math.* types directly
 
 ## Stiff solver work
 
-The ROS23 prototype and `STIFF_DESIGN.md` live on branch `feat/stiff-spike`, not on `main`.
-Before promoting it, read `docs/ROADMAP.md` for the review items (trait naming, `Implicit` impls,
-linear tolerance, user-supplied Jacobian/JVP, diagnostics).
+ROS23 (`src/stiff.blood`) is shipped and documented in `docs/STIFF.md`. The remaining work is
+precision-aware inner tolerances and preconditioning, `Implicit` impls for single-precision and
+`Particle` states, user-supplied Jacobian/JVP hooks, dense output/events, and later
+higher-order stiff methods; see `docs/ROADMAP.md` and the issue ledger.

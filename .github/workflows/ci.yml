@@ -42,3 +42,4 @@ jobs:
           blood run examples.bounce.main
           blood run examples.lorenz.main
           blood run examples.nbody.main
+          blood run examples.stiff.main

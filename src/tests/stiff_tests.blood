@@ -1,0 +1,587 @@
+﻿/// Hermetic tests for the stiff-integration spike: `sim.InnerProduct`, `sim.Implicit<M>`,
+/// the matrix-free BiCGSTAB solve and the modified Rosenbrock triple (`sim.ros23`).
+namespace sim.tests
+
+// Prothero-Robinson: y' = lam (y - cos t) - sin t, y(0) = 1, exact y(t) = cos t.
+priv fn stiff_prothero_1000(t: f64, y: f64) -> f64 { -1000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+priv fn stiff_prothero_100k(t: f64, y: f64) -> f64 { -100000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+// y' = -1000 y, y(0) = 1, exact y(t) = exp(-1000 t).
+priv fn stiff_decay_1000(t: f64, y: f64) -> f64 { -1000.0 * y }
+
+priv fn stiff_nan_field(t: f64, y: f64) -> f64 { std.f64.NAN }
+
+// A growth field that overflows the factor for any non-tiny step: 1e308 * y.
+priv fn stiff_grow(t: f64, y: f64) -> f64 { 1.0e308 * y }
+
+// 2D stiff linear system y' = A y with A = [[-500.5, 499.5], [499.5, -500.5]]:
+// eigenvalues -1 (mode (1, 1)) and -1000 (mode (1, -1)).
+priv fn stiff_system_2d(t: f64, y: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(-500.5 * y.x + 499.5 * y.y, 499.5 * y.x - 500.5 * y.y)
+}
+
+priv fn stiff_exact_2d(t: f64) -> math.DVec2 {
+    let slow = std.f64.exp(-t)
+    let fast = std.f64.exp(-1000.0 * t)
+    math.DVec2.new(0.5 * (slow + fast), 0.5 * (slow - fast))
+}
+
+// Householder reflection H = I - (2/3) 1 1^T = (1/3) [[1, -2, -2], [-2, 1, -2], [-2, -2, 1]];
+// H is symmetric and orthogonal (H = H^T = H^{-1}).
+priv fn stiff_h(v: math.DVec3) -> math.DVec3 {
+    let k = (2.0 / 3.0) * (v.x + v.y + v.z)
+    math.DVec3.new(v.x - k, v.y - k, v.z - k)
+}
+
+// 3D stiff linear system y' = H D H y with D = diag(-1000, -10, -1).
+priv fn stiff_system_3d(t: f64, y: math.DVec3) -> math.DVec3 {
+    let u = stiff_h(y)
+    stiff_h(math.DVec3.new(-1000.0 * u.x, -10.0 * u.y, -u.z))
+}
+
+priv fn stiff_exact_3d(t: f64, y0: math.DVec3) -> math.DVec3 {
+    let u = stiff_h(y0)
+    let w = math.DVec3.new(u.x * std.f64.exp(-1000.0 * t), u.y * std.f64.exp(-10.0 * t), u.z * std.f64.exp(-t))
+    stiff_h(w)
+}
+
+// Non-stiff 3D coupled system y' = H diag(-2, -1, -0.5) H y (same coupling as stiff_system_3d).
+priv fn stiff_mild_3d(t: f64, y: math.DVec3) -> math.DVec3 {
+    let u = stiff_h(y)
+    stiff_h(math.DVec3.new(-2.0 * u.x, -u.y, -0.5 * u.z))
+}
+
+priv fn stiff_exact_mild_3d(t: f64, y0: math.DVec3) -> math.DVec3 {
+    let u = stiff_h(y0)
+    let w = math.DVec3.new(u.x * std.f64.exp(-2.0 * t), u.y * std.f64.exp(-t), u.z * std.f64.exp(-0.5 * t))
+    stiff_h(w)
+}
+
+// Rotation: y' = (y2, -y1), y(0) = (1, 0), exact y(t) = (cos t, -sin t).
+priv fn stiff_rot_2d(t: f64, y: math.DVec2) -> math.DVec2 { math.DVec2.new(y.y, -y.x) }
+
+// Nonlinear scalar: y' = -y^2, y(0) = 1, exact y(t) = 1 / (1 + t).
+priv fn stiff_quad(t: f64, y: f64) -> f64 { -y * y }
+
+// Non-autonomous linear scalar: y' = -y + t, y(0) = 1, exact y(t) = t - 1 + 2 exp(-t).
+priv fn stiff_forced(t: f64, y: f64) -> f64 { -y + t }
+
+// Nonlinear stiff scalar: y' = -1000 y^2, y(0) = 1, exact y(t) = 1 / (1 + 1000 t).
+priv fn stiff_quad_1000(t: f64, y: f64) -> f64 { -1000.0 * y * y }
+
+// Nonlinear stiff 2D: y1' = -1000 y1^2, y2' = -2000 y1 y2; exact (u, u^2), u = 1 / (1 + 1000 t).
+priv fn stiff_nonlinear_2d(t: f64, y: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(-1000.0 * y.x * y.x, -2000.0 * y.x * y.y)
+}
+
+// Stiff damped particle: x'' = -x - 100 v. Its 4D state has no `Implicit` impl, so it runs
+// through the matrix-free driver.
+priv fn stiff_damped_particle(t: f64, p: sim.Particle<math.DVec2>) -> sim.Particle<math.DVec2> {
+    p.derivative(p.pos.scale(-1.0).sub(p.vel.scale(100.0)))
+}
+
+/// Fixed-step driver for the direct path: `steps` candidate `ros23_step` states from `t = 0`
+/// to `t = 1` (the error estimate is ignored, so this is the raw second-order formula).
+priv fn stiff_fixed_direct<S: sim.Implicit<M> + sim.Space + Copy, M: Copy>(f: (f64, S) -> S, move y0: S, steps: u64) -> S {
+    let dt = 1.0 / steps.to_f64()
+    loop (i: u64 = 0u64, y: S = y0) {
+        if i == steps {
+            break y.clone()
+        }
+        let s = sim.ros23_step(f, i.to_f64() * dt, y, dt, sim.Options.default())
+        continue(i + 1u64, s.state)
+    }
+}
+
+/// Fixed-step driver for the matrix-free path.
+priv fn stiff_fixed_jf<S: sim.InnerProduct + sim.Space + Copy>(f: (f64, S) -> S, move y0: S, steps: u64) -> S {
+    let dt = 1.0 / steps.to_f64()
+    loop (i: u64 = 0u64, y: S = y0) {
+        if i == steps {
+            break y.clone()
+        }
+        let s = sim.ros23_jf_step(f, i.to_f64() * dt, y, dt, sim.Options.default())
+        continue(i + 1u64, s.state)
+    }
+}
+
+test "stiff_inner_product matches norms and is bilinear" {
+    let a: f64 = -3.0
+    let b: f64 = 2.0
+    assert near(sim.InnerProduct.dot(a, b), -6.0, 1.0e-15)
+    assert near(sim.InnerProduct.dot(a, a), a.norm() * a.norm(), 1.0e-15)
+
+    let af: f32 = 1.5f32
+    let bf: f32 = -2.0f32
+    assert near(sim.InnerProduct.dot(af, bf), -3.0, 1.0e-15)
+
+    let d2a = math.DVec2.new(1.0, -2.0)
+    let d2b = math.DVec2.new(3.0, 0.5)
+    assert near(sim.InnerProduct.dot(d2a, d2b), 2.0, 1.0e-15)
+    assert near(sim.InnerProduct.dot(d2b, d2a), 2.0, 1.0e-15)
+    assert near(sim.InnerProduct.dot(d2a, d2a), d2a.norm() * d2a.norm(), 1.0e-15)
+    assert near(sim.InnerProduct.dot(d2a.add(d2b), d2a), 7.0, 1.0e-15)
+
+    let d3a = math.DVec3.new(1.0, -2.0, 3.0)
+    let d3b = math.DVec3.new(0.5, 2.0, -1.0)
+    assert near(sim.InnerProduct.dot(d3a, d3b), -6.5, 1.0e-15)
+    assert near(sim.InnerProduct.dot(d3a, d3a), d3a.norm() * d3a.norm(), 1.0e-13)
+
+    let v2a = math.Vec2.new(1.0, -2.0)
+    let v2b = math.Vec2.new(0.5, 3.0)
+    assert near(sim.InnerProduct.dot(v2a, v2b), -5.5, 1.0e-12)
+    // f32-typed states: `norm` rounds in f32, so agreement with the f64 dot is ~1e-7 relative.
+    assert near(sim.InnerProduct.dot(v2a, v2a), v2a.norm() * v2a.norm(), 1.0e-5)
+
+    let v3a = math.Vec3.new(1.0, -2.0, 3.0)
+    let v3b = math.Vec3.new(0.5, 2.0, -1.0)
+    assert near(sim.InnerProduct.dot(v3a, v3b), -6.5, 1.0e-12)
+    assert near(sim.InnerProduct.dot(v3a, v3a), v3a.norm() * v3a.norm(), 1.0e-5)
+
+    // Particle<S>: the inner product sums the position and velocity inner products.
+    let p = sim.Particle.new(d3a, d3b)
+    let q = sim.Particle.new(d3b, d3a)
+    assert near(sim.InnerProduct.dot(p, q), -13.0, 1.0e-14)
+    assert near(sim.InnerProduct.dot(p, p), p.norm() * p.norm(), 1.0e-13)
+    assert near(sim.InnerProduct.dot(p, p), 19.25, 1.0e-14)
+}
+
+test "stiff_implicit factors and solves shifted systems" {
+    // f64: f(t, y) = -2 y, a = 0.1 -> (1 - a J)^{-1} b = b / 1.2.
+    let (fm1, fcount1) = sim.Implicit.factor(stiff_decay_1000, 0.0, 1.0, -1000.0, 0.001)
+    assert fcount1 == 1u64
+    let .Some(m1) = fm1 else {
+        assert false
+    }
+    assert near(sim.Implicit.solve(m1, 3.0), 3.0 / 2.0, 1.0e-8)
+
+    // DVec2: A = [[-500.5, 499.5], [499.5, -500.5]] has modes (1, 1) with eigenvalue -1 and
+    // (1, -1) with eigenvalue -1000. For b = c1 (1, 1) + c2 (1, -1), the solution is
+    // c1 / (1 + a) (1, 1) + c2 / (1 + 1000 a) (1, -1).
+    let b2 = math.DVec2.new(1.0, 2.0)
+    let c1 = 1.5
+    let c2 = -0.5
+    let a2 = 0.01
+    let (fm2, fcount2) = sim.Implicit.factor(stiff_system_2d, 0.0, b2, stiff_system_2d(0.0, b2), a2)
+    assert fcount2 == 2u64
+    let .Some(m2) = fm2 else {
+        assert false
+    }
+    let x2 = sim.Implicit.solve(m2, b2)
+    let want2 = math.DVec2.new(c1 / (1.0 + a2) + c2 / (1.0 + 1000.0 * a2), c1 / (1.0 + a2) - c2 / (1.0 + 1000.0 * a2))
+    assert x2.sub(want2).norm() < 1.0e-8
+    // Stiff weight: a = 10 keeps the fast mode suppressed by 1 / 10001.
+    let (fm2s, _) = sim.Implicit.factor(stiff_system_2d, 0.0, b2, stiff_system_2d(0.0, b2), 10.0)
+    let .Some(m2s) = fm2s else {
+        assert false
+    }
+    let x2s = sim.Implicit.solve(m2s, b2)
+    let want2s = math.DVec2.new(c1 / 11.0 + c2 / 10001.0, c1 / 11.0 - c2 / 10001.0)
+    assert x2s.sub(want2s).norm() < 1.0e-12
+
+    // DVec3: A = H diag(-1000, -10, -1) H; (I - a A)^{-1} = H diag(1/(1 + 1000 a), 1/(1 + 10 a),
+    // 1/(1 + a)) H.
+    let y3 = math.DVec3.new(1.0, 2.0, -1.0)
+    let b3 = math.DVec3.new(0.3, -1.2, 2.0)
+    let a3 = 0.005
+    let (fm3, fcount3) = sim.Implicit.factor(stiff_system_3d, 0.0, y3, stiff_system_3d(0.0, y3), a3)
+    assert fcount3 == 3u64
+    let .Some(m3) = fm3 else {
+        assert false
+    }
+    let x3 = sim.Implicit.solve(m3, b3)
+    let u3 = stiff_h(b3)
+    let want3 = stiff_h(
+        math.DVec3.new(u3.x / (1.0 + 1000.0 * a3), u3.y / (1.0 + 10.0 * a3), u3.z / (1.0 + a3)),
+    )
+    // Forward differences give J to about `sqrt(eps)`, so W^{-1} b is accurate to ~1e-8.
+    assert x3.sub(want3).norm() < 1.0e-6
+    // Residual check against the exact Jacobian: (I - a J) x = b.
+    let residual = x3.sub(stiff_system_3d(0.0, x3).scale(a3)).sub(b3).norm()
+    assert residual < 1.0e-6
+
+    // Singular factors are reported, not inverted.
+    let (fd1, fc1) = sim.Implicit.factor(stiff_double, 0.0, 1.0, 2.0, 0.5)
+    let (fd2, fc2) = sim.Implicit.factor(stiff_double_2d, 0.0, math.DVec2.new(1.0, 2.0), math.DVec2.new(2.0, 4.0), 0.5)
+    let (fd3, fc3) = sim.Implicit.factor(stiff_double_3d, 0.0, math.DVec3.new(1.0, 2.0, 3.0), math.DVec3.new(2.0, 4.0, 6.0), 0.5)
+    assert fd1.is_none() && fd2.is_none() && fd3.is_none()
+    assert fc1 == 1u64 && fc2 == 2u64 && fc3 == 3u64
+
+}
+
+priv fn stiff_double(t: f64, y: f64) -> f64 { 2.0 * y }
+
+priv fn stiff_double_2d(t: f64, y: math.DVec2) -> math.DVec2 { y.scale(2.0) }
+
+priv fn stiff_double_3d(t: f64, y: math.DVec3) -> math.DVec3 { y.scale(2.0) }
+
+test "stiff_ros23_step advances smooth states and flags oversized steps" {
+    let opts = sim.Options.default()
+    let s = sim.ros23_step(exp_field, 0.0, 1.0, 0.01, opts)
+    assert s.error < 1.0
+    assert s.dt_next > 0.01
+    assert near(s.state, std.f64.exp(0.01), 1.0e-7)
+    let j = sim.ros23_jf_step(exp_field, 0.0, 1.0, 0.01, opts)
+    assert j.error < 1.0
+    assert near(j.state, s.state, 1.0e-10)
+
+    // A step far too large for the tolerance is flagged as rejected and shrinks.
+    let big = sim.ros23_step(exp_field, 0.0, 1.0, 0.2, opts)
+    assert big.error > 1.0
+    assert big.dt_next < 0.2
+    let big_j = sim.ros23_jf_step(exp_field, 0.0, 1.0, 0.2, opts)
+    assert big_j.error > 1.0
+    assert big_j.dt_next < 0.2
+
+    // A negative step advances backward.
+    let back = sim.ros23_step(exp_field, 1.0, std.f64.E, -0.01, opts)
+    assert back.error < 1.0
+    assert back.dt_next < 0.0
+    assert near(back.state, std.f64.exp(0.99), 1.0e-5)
+}
+
+test "stiff_ros23 fixed steps converge at second order" {
+    let exact_quad = 0.5
+    let d20 = std.f64.abs(stiff_fixed_direct(stiff_quad, 1.0, 20u64) - exact_quad)
+    let d40 = std.f64.abs(stiff_fixed_direct(stiff_quad, 1.0, 40u64) - exact_quad)
+    let d80 = std.f64.abs(stiff_fixed_direct(stiff_quad, 1.0, 80u64) - exact_quad)
+    let r1 = d20 / d40
+    let r2 = d40 / d80
+    assert r1 > 3.7 && r1 < 4.4
+    assert r2 > 3.7 && r2 < 4.4
+    assert d80 < 1.0e-5
+
+    // The finite-difference Jacobian path converges at the same order to the same values.
+    let j20 = std.f64.abs(stiff_fixed_jf(stiff_quad, 1.0, 20u64) - exact_quad)
+    let j40 = std.f64.abs(stiff_fixed_jf(stiff_quad, 1.0, 40u64) - exact_quad)
+    assert near(j20, d20, 1.0e-9)
+    assert near(j40, d40, 1.0e-9)
+
+    // Non-autonomous linear field: second order confirms the explicit time derivative T.
+    let exact_forced = 2.0 / std.f64.E
+    let f20 = std.f64.abs(stiff_fixed_direct(stiff_forced, 1.0, 20u64) - exact_forced)
+    let f40 = std.f64.abs(stiff_fixed_direct(stiff_forced, 1.0, 40u64) - exact_forced)
+    let f80 = std.f64.abs(stiff_fixed_direct(stiff_forced, 1.0, 80u64) - exact_forced)
+    let fr1 = f20 / f40
+    let fr2 = f40 / f80
+    assert fr1 > 3.8 && fr1 < 4.2
+    assert fr2 > 3.8 && fr2 < 4.2
+
+    // DVec2: rotation from (1, 0) to t = 1, exact (cos 1, -sin 1).
+    let rot_exact = math.DVec2.new(std.f64.cos(1.0), -std.f64.sin(1.0))
+    let p20 = stiff_fixed_direct(stiff_rot_2d, math.DVec2.new(1.0, 0.0), 20u64)
+    let p40 = stiff_fixed_direct(stiff_rot_2d, math.DVec2.new(1.0, 0.0), 40u64)
+    let p80 = stiff_fixed_direct(stiff_rot_2d, math.DVec2.new(1.0, 0.0), 80u64)
+    let e20 = p20.sub(rot_exact).norm()
+    let e40 = p40.sub(rot_exact).norm()
+    let e80 = p80.sub(rot_exact).norm()
+    let pr1 = e20 / e40
+    let pr2 = e40 / e80
+    assert pr1 > 3.6 && pr1 < 4.4
+    assert pr2 > 3.6 && pr2 < 4.4
+    // The matrix-free path matches the direct one.
+    let q40 = stiff_fixed_jf(stiff_rot_2d, math.DVec2.new(1.0, 0.0), 40u64)
+    assert q40.sub(p40).norm() < 1.0e-9
+
+    // DVec3: coupled non-stiff system y' = H diag(-2, -1, -0.5) H y.
+    let y0 = math.DVec3.new(1.0, 2.0, -1.0)
+    let exact3 = stiff_exact_mild_3d(1.0, y0)
+    let v20 = stiff_fixed_direct(stiff_mild_3d, y0, 20u64)
+    let v40 = stiff_fixed_direct(stiff_mild_3d, y0, 40u64)
+    let v80 = stiff_fixed_direct(stiff_mild_3d, y0, 80u64)
+    let w20 = v20.sub(exact3).norm()
+    let w40 = v40.sub(exact3).norm()
+    let w80 = v80.sub(exact3).norm()
+    let vr1 = w20 / w40
+    let vr2 = w40 / w80
+    assert vr1 > 3.6 && vr1 < 4.5
+    assert vr2 > 3.6 && vr2 < 4.5
+    let u40 = stiff_fixed_jf(stiff_mild_3d, y0, 40u64)
+    assert u40.sub(v40).norm() < 1.0e-9
+}
+
+test "stiff_ros23 is L-stable where DOPRI5 blows up" {
+    let opts = sim.Options.default()
+    // y' = -1000 y with dt = 0.02: dt * lambda = -20.
+    let s = sim.ros23_step(stiff_decay_1000, 0.0, 1.0, 0.02, opts)
+    assert near(s.state, -0.154884632794, 1.0e-9) // |R(-20)| < 0.16: damped, not amplified
+    let sj = sim.ros23_jf_step(stiff_decay_1000, 0.0, 1.0, 0.02, opts)
+    assert near(sj.state, s.state, 1.0e-7)
+
+    // The same step with DOPRI5: its candidate state explodes (error estimate also rejects it).
+    let k = sim.rk45_step(stiff_decay_1000, 0.0, 1.0, 0.02, opts)
+    assert k.state > 1.0e4
+    assert k.error > 1.0
+    assert s.error > 1.0 // ode23s's error estimate is conservative and rejects dt * lambda = -20 too
+
+    // Repeating the L-stable candidate step drives the stiff mode to zero.
+    let y = loop (i: u64 = 0u64, y: f64 = 1.0) {
+        if i == 10u64 {
+            break y
+        }
+        let step = sim.ros23_step(stiff_decay_1000, 0.0, y, 0.02, opts)
+        continue(i + 1u64, step.state)
+    }
+    assert std.f64.abs(y) < 1.0e-6
+}
+
+test "stiff_ros23 integrates the Prothero-Robinson problem" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let d = sim.ros23(stiff_prothero_1000, 0.0, 1.0, 1.0, opts)
+    let j = sim.ros23_jf(stiff_prothero_1000, 0.0, 1.0, 1.0, opts)
+    assert !d.exhausted && !j.exhausted
+    assert d.t == 1.0 && j.t == 1.0
+    assert d.steps > 100u64 && d.steps < 450u64
+    assert d.rejected < 20u64
+    assert std.f64.abs(d.state - std.f64.cos(1.0)) < 1.0e-5
+    assert std.f64.abs(j.state - std.f64.cos(1.0)) < 1.0e-5
+    assert j.steps == d.steps
+    assert std.f64.abs(j.state - d.state) < 1.0e-8
+}
+
+test "stiff_ros23 needs an order of magnitude fewer steps on very stiff forcing" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let rk = sim.rk45(stiff_prothero_100k, 0.0, 1.0, 1.0, opts)
+    let d = sim.ros23(stiff_prothero_100k, 0.0, 1.0, 1.0, opts)
+    let j = sim.ros23_jf(stiff_prothero_100k, 0.0, 1.0, 1.0, opts)
+    assert !rk.exhausted && !d.exhausted && !j.exhausted
+    assert rk.steps > 20000u64
+    assert d.steps < 700u64
+    assert d.steps * 20u64 < rk.steps
+    assert std.f64.abs(d.state - std.f64.cos(1.0)) < 1.0e-6
+    assert j.steps == d.steps
+    assert std.f64.abs(j.state - d.state) < 1.0e-8
+
+    // Tightening the tolerance moves the stiff step count, not DOPRI5's stability-limited one.
+    let tight: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, ..sim.Options.default() }
+    let rk8 = sim.rk45(stiff_prothero_100k, 0.0, 1.0, 1.0, tight)
+    let d8 = sim.ros23(stiff_prothero_100k, 0.0, 1.0, 1.0, tight)
+    assert !rk8.exhausted && !d8.exhausted
+    assert rk8.steps > 25000u64
+    assert d8.steps < 6500u64
+    assert d8.steps * 4u64 < rk8.steps
+    assert std.f64.abs(d8.state - std.f64.cos(1.0)) < 1.0e-8
+}
+
+test "stiff_ros23 resolves a long stiff decay in a stiffness-independent step count" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let one = sim.ros23(stiff_decay_1000, 0.0, 1.0, 1.0, opts)
+    assert !one.exhausted && std.f64.abs(one.state) < 1.0e-9
+    assert one.steps < 400u64
+
+    let ten = sim.ros23(stiff_decay_1000, 0.0, 1.0, 10.0, opts)
+    let jten = sim.ros23_jf(stiff_decay_1000, 0.0, 1.0, 10.0, opts)
+    assert !ten.exhausted && !jten.exhausted
+    assert ten.steps < 400u64
+    assert std.f64.abs(ten.state) < 1.0e-9
+    assert jten.steps == ten.steps
+
+    let hundred = sim.ros23(stiff_decay_1000, 0.0, 1.0, 100.0, opts)
+    assert !hundred.exhausted
+    assert hundred.steps < 400u64
+    assert std.f64.abs(hundred.state) < 1.0e-9
+
+    // DOPRI5 over [0, 10] alone needs far more steps than ROS23 over [0, 100].
+    let rk = sim.rk45(stiff_decay_1000, 0.0, 1.0, 10.0, opts)
+    assert !rk.exhausted
+    assert rk.steps > 2500u64
+    assert hundred.steps * 5u64 < rk.steps
+}
+
+test "stiff_ros23 integrates 2D and 3D stiff linear systems" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+
+    let y2 = math.DVec2.new(1.0, 0.0)
+    let rk2 = sim.rk45(stiff_system_2d, 0.0, y2, 10.0, opts)
+    let d2 = sim.ros23(stiff_system_2d, 0.0, y2, 10.0, opts)
+    let j2 = sim.ros23_jf(stiff_system_2d, 0.0, y2, 10.0, opts)
+    assert !rk2.exhausted && !d2.exhausted && !j2.exhausted
+    assert rk2.steps > 2500u64
+    assert d2.steps < 500u64
+    assert d2.rejected < 20u64
+    assert d2.state.sub(stiff_exact_2d(10.0)).norm() < 1.0e-6
+    assert j2.steps == d2.steps
+    assert j2.state.sub(d2.state).norm() < 1.0e-8
+    assert d2.steps * 5u64 < rk2.steps
+
+    let y3 = math.DVec3.new(1.0, 2.0, -1.0)
+    let rk3 = sim.rk45(stiff_system_3d, 0.0, y3, 10.0, opts)
+    let d3 = sim.ros23(stiff_system_3d, 0.0, y3, 10.0, opts)
+    let j3 = sim.ros23_jf(stiff_system_3d, 0.0, y3, 10.0, opts)
+    assert !rk3.exhausted && !d3.exhausted && !j3.exhausted
+    assert rk3.steps > 2500u64
+    assert d3.steps < 500u64
+    assert d3.rejected < 20u64
+    assert d3.state.sub(stiff_exact_3d(10.0, y3)).norm() < 1.0e-6
+    assert j3.steps == d3.steps
+    assert j3.state.sub(d3.state).norm() < 1.0e-8
+    assert d3.steps * 5u64 < rk3.steps
+}
+
+test "stiff_ros23 integrates nonlinear stiff problems" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let qex = 1.0 / 1001.0
+    let d = sim.ros23(stiff_quad_1000, 0.0, 1.0, 1.0, opts)
+    let j = sim.ros23_jf(stiff_quad_1000, 0.0, 1.0, 1.0, opts)
+    assert !d.exhausted && !j.exhausted
+    assert d.steps < 400u64
+    assert std.f64.abs(d.state - qex) < 1.0e-6
+    assert std.f64.abs(j.state - qex) < 1.0e-6
+    assert j.steps == d.steps
+
+    let n0 = math.DVec2.new(1.0, 1.0)
+    let nex = math.DVec2.new(qex, qex * qex)
+    let nd = sim.ros23(stiff_nonlinear_2d, 0.0, n0, 1.0, opts)
+    let nj = sim.ros23_jf(stiff_nonlinear_2d, 0.0, n0, 1.0, opts)
+    assert !nd.exhausted && !nj.exhausted
+    assert nd.steps < 450u64
+    assert nd.state.sub(nex).norm() < 1.0e-6
+    assert nj.state.sub(nex).norm() < 1.0e-6
+    assert nj.steps == nd.steps
+    assert nj.state.sub(nd.state).norm() < 1.0e-10
+}
+
+test "stiff_ros23_jf integrates stiff particle states without an Implicit impl" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let p0: sim.Particle<math.DVec2> = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.ZERO)
+    let rk = sim.rk45(stiff_damped_particle, 0.0, p0, 10.0, opts)
+    let r = sim.ros23_jf(stiff_damped_particle, 0.0, p0, 10.0, opts)
+    assert !rk.exhausted && !r.exhausted
+    assert r.t == 10.0
+    assert r.steps < 160u64
+    assert r.steps < rk.steps
+    assert r.state.pos.sub(rk.state.pos).norm() < 1.0e-4
+    assert r.state.vel.sub(rk.state.vel).norm() < 1.0e-5
+    // Both agree with the decayed exact value: x(10) ~ 0.905, v(10) ~ 0.00905.
+    assert near(r.state.pos.norm(), 0.904916, 1.0e-4)
+}
+
+test "stiff_ros23 handles backward time, zero intervals and limits" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+
+    // Backward from (1, e) to 0 recovers 1 within the accumulated local tolerance.
+    let back = sim.ros23(exp_field, 1.0, std.f64.E, 0.0, opts)
+    let back_jf = sim.ros23_jf(exp_field, 1.0, std.f64.E, 0.0, opts)
+    assert !back.exhausted && !back_jf.exhausted
+    assert back.t == 0.0 && back_jf.t == 0.0
+    assert back.dt_next < 0.0 && back_jf.dt_next < 0.0
+    assert back.steps > 0u64 && back.steps == back_jf.steps
+    assert near(back.state, 1.0, 1.0e-4)
+    assert near(back_jf.state, back.state, 1.0e-8)
+
+    // Zero interval: no steps and no field evaluation.
+    let same = sim.ros23(stiff_nan_field, 1.0, 3.0, 1.0, opts)
+    assert same.state == 3.0 && same.t == 1.0 && same.steps == 0u64 && !same.exhausted
+    assert same.dt_next == 0.0
+
+    // max_steps caps accepted plus rejected attempts.
+    let capped: sim.Options = sim.Options { max_steps: 3u64, dt0: 1.0e-5, ..opts }
+    let stuck = sim.ros23(stiff_decay_1000, 0.0, 1.0, 1.0, capped)
+    assert stuck.exhausted
+    assert stuck.steps == 3u64 && stuck.rejected == 0u64
+    assert stuck.t > 0.0 && stuck.t < 1.0e-2
+    let stuck_jf = sim.ros23_jf(stiff_decay_1000, 0.0, 1.0, 1.0, capped)
+    assert stuck_jf.exhausted && stuck_jf.steps + stuck_jf.rejected == 3u64
+
+    // dt0 sets the first step magnitude.
+    let first: sim.Options = sim.Options { dt0: 1.0e-6, max_steps: 1u64, ..opts }
+    let one = sim.ros23(stiff_decay_1000, 0.0, 1.0, 1.0, first)
+    assert one.exhausted && one.steps == 1u64 && one.rejected == 0u64
+    assert near(one.t, 1.0e-6, 1.0e-18)
+    assert near(one.state, std.f64.exp(-0.001), 1.0e-6)
+    assert one.dt_next > 0.0
+
+    // dt_max caps dt0.
+    let capped_first: sim.Options = sim.Options { dt0: 1.0, dt_max: 1.0e-4, max_steps: 1u64, ..opts }
+    let cap = sim.ros23(exp_field, 0.0, 1.0, 1.0, capped_first)
+    assert cap.exhausted && cap.steps == 1u64
+    assert near(cap.t, 1.0e-4, 1.0e-15)
+}
+
+test "stiff_ros23 rejects non-finite fields and overflowing factors cleanly" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+
+    let run = sim.ros23(stiff_nan_field, 0.0, 1.0, 1.0, opts)
+    assert run.exhausted && run.steps == 0u64 && run.rejected > 0u64
+    assert run.t == 0.0 && run.state == 1.0
+    assert run.stop == sim.StopReason.Stalled
+    let run_jf = sim.ros23_jf(stiff_nan_field, 0.0, 1.0, 1.0, opts)
+    assert run_jf.exhausted && run_jf.steps == 0u64 && run_jf.rejected > 0u64
+    assert run_jf.t == 0.0 && run_jf.state == 1.0
+    assert run_jf.stop == sim.StopReason.Stalled
+
+    let s = sim.ros23_step(stiff_grow, 0.0, 1.0, 10.0, opts)
+    assert std.f64.is_infinite(s.error) && s.error > 0.0
+    assert s.state == 0.0
+    assert near(s.dt_next, 2.0, 1.0e-15)
+    let sj = sim.ros23_jf_step(stiff_grow, 0.0, 1.0, 10.0, opts)
+    assert std.f64.is_infinite(sj.error) && sj.error > 0.0
+    assert near(sj.dt_next, 2.0, 1.0e-15)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_drivers_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, ..sim.Options.default() }
+    let a = sim.ros23(exp_field, 0.0, 1.0, 1.0, opts).state
+    let b = sim.ros23(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 2.0, opts).state.x
+    let c = sim.ros23(stiff_system_3d, 0.0, math.DVec3.new(1.0, 2.0, -1.0), 2.0, opts).state.y
+    let d = sim.ros23_jf_step(stiff_decay_1000, 0.0, 1.0, 0.01, opts).state
+    let e = sim.ros23_jf(stiff_prothero_1000, 0.0, 1.0, 1.0, opts).state
+    let step = sim.ros23_step(stiff_rot_2d, 0.0, math.DVec2.new(1.0, 0.0), 0.01, opts)
+    let dot = sim.InnerProduct.dot(step.state, step.state)
+    let (fm, _) = sim.Implicit.factor(stiff_rot_2d, 0.0, step.state, stiff_rot_2d(0.0, step.state), 0.01)
+    let .Some(m) = fm else {
+        return 0.0
+    }
+    let x = sim.Implicit.solve(m, math.DVec2.new(1.0, 0.0))
+    a + b + c + d + e + dot + x.x
+}
+
+test "stiff_ros23 drivers allocate nothing" {
+    let v = stiff_drivers_once()
+    assert v != 0.0 && std.f64.is_finite(v)
+}
+
+priv fn stiff_exp32(t: f64, y: f32) -> f32 { y }
+priv fn stiff_rot_vec2(t: f64, y: math.Vec2) -> math.Vec2 { math.Vec2.new(y.y, -y.x) }
+
+test "stiff drivers report stop reasons and exact nfev" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.05, ..sim.Options.default() }
+
+    let calls: u64 = 0
+    let r = sim.ros23({ (_t: f64, y: f64) -> f64 => { calls += 1; -y } }, 0.0, 1.0, 1.0, opts)
+    assert !r.exhausted && r.stop == sim.StopReason.ReachedEnd
+    assert calls == r.nfev
+    assert r.nfev == 1u64 + 4u64 * (r.steps + r.rejected)
+
+    let jf_calls: u64 = 0
+    let rj = sim.ros23_jf({ (_t: f64, y: f64) -> f64 => { jf_calls += 1; -y } }, 0.0, 1.0, 1.0, opts)
+    assert !rj.exhausted && rj.stop == sim.StopReason.ReachedEnd
+    assert jf_calls == rj.nfev
+    assert rj.nfev > 0u64
+
+    let zero_calls: u64 = 0
+    let z: sim.Report<f64> = sim.ros23({ (_t: f64, y: f64) -> f64 => { zero_calls += 1; y } }, 1.0, 3.0, 1.0, opts)
+    assert zero_calls == 0u64 && z.nfev == 0u64
+    assert z.stop == sim.StopReason.ReachedEnd && !z.exhausted
+
+    let capped: sim.Options = sim.Options { max_steps: 1u64, dt0: 1.0e-6, ..opts }
+    let m = sim.ros23(stiff_decay_1000, 0.0, 1.0, 1.0, capped)
+    assert m.exhausted && m.stop == sim.StopReason.MaxSteps
+    assert m.steps + m.rejected == 1u64
+}
+
+test "stiff_ros23_jf steps single-precision states" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-3, atol: 1.0e-5, max_steps: 500u64, ..sim.Options.default() }
+    let r = sim.ros23_jf(stiff_exp32, 0.0, 1.0f32, 1.0, opts)
+    assert !r.exhausted && r.t == 1.0
+    assert r.steps > 1u64 && r.steps < 50u64 && r.rejected < 10u64
+    assert std.f64.abs(r.state.to_f64() - std.f64.E) < 3.0e-2
+
+    let v = sim.ros23_jf(stiff_rot_vec2, 0.0, math.Vec2.new(1.0, 0.0), 1.0, opts)
+    assert !v.exhausted && v.t == 1.0
+    assert v.steps > 1u64 && v.steps < 50u64
+    assert near(v.state.x.to_f64(), std.f64.cos(1.0), 1.0e-2)
+    assert near(v.state.y.to_f64(), -std.f64.sin(1.0), 1.0e-2)
+}

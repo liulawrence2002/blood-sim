@@ -7,8 +7,9 @@ Continuous-time simulation for [Blood](https://blood-lang.org): fixed-step ODE i
 adaptive Dormand-Prince 5(4) solver with per-component error control, PI step-size control,
 FSAL reuse, quartic dense output, terminal and hybrid event callbacks, an accepted-step observer,
 forward and backward time, a high-order Dormand-Prince 8(5,3) solver with degree-7 dense output,
-symplectic particle mechanics (including fourth-order Yoshida), Hermite interpolation, requested-time
-dense sampling and N-body gravity helpers.
+a stiff L-stable Rosenbrock solver (ROS23) with direct and matrix-free linear algebra, symplectic
+particle mechanics (including fourth-order Yoshida), Hermite interpolation, requested-time dense
+sampling and N-body gravity helpers.
 
 Pure Blood, `caps: []`, zero FFI, zero `unsafe`, and every step and driver loop allocates
 nothing. The only dependency is the first-party `math` package (for `DVec2`, `DVec3`, `Vec2` and
@@ -24,6 +25,7 @@ Built and tested with Blood `0.0.28`.
 | `ode.blood` | `euler_step`, `midpoint_step`, `rk4_step` for `y' = f(t, y)` |
 | `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
 | `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853` |
+| `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
@@ -176,6 +178,40 @@ let middle = step.dense.eval(0.5) // degree-7 dense output, error O(dt^8)
   (`dop853_coefficients.py` and `rk.py`, pinned commit recorded in `dop853.blood`) and verified
   bit-for-bit against them.
 - `rk853` has no observer or event API yet; dense output is available through `rk853_step`.
+
+## Stiff integration (`ros23`, ROS23)
+
+For stiff problems where explicit steps collapse, `sim.ros23` implements the modified
+Rosenbrock triple (order 2, L-stable; Shampine-Reichelt `ode23s` / `Rosenbrock23`) with the same
+`Options`, `Report`, `StopReason`, exact `nfev`, automatic first step and PI/I controller as the
+explicit drivers:
+
+```blood
+fn prothero(t: f64, y: f64) -> f64 {
+    -100000.0 * (y - std.f64.cos(t)) - std.f64.sin(t)   // exact solution y = cos t
+}
+
+let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,000 for rk45
+```
+
+- Direct path `ros23_step` / `ros23` uses `S: Implicit<M>` (`Implicit` built in for `f64`,
+  `math.DVec2`, `math.DVec3`): one forward-difference Jacobian factor per attempt, reused by
+  all three stages.
+- Matrix-free path `ros23_jf_step` / `ros23_jf` uses `S: InnerProduct + Space + Copy`
+  (`InnerProduct` built in for scalars, `math` vectors and `Particle<S>`): every stage is a
+  BiCGSTAB solve applying `J` by finite differences. It works for states with no `Implicit`
+  impl, for example `Particle<math.DVec2>` or `math.Vec2`.
+- `InnerProduct` adds `dot`; `Implicit<M>.factor` returns `(Option<M>, calls)` and `.solve`
+  applies the factor. `ROS23_D` and `ROS23_E32` are the method constants.
+- `Ros23Step<S>` is `{ state, error, dt_next }`; `error <= 1.0` accepts the attempt.
+- Forward and backward time, zero span, `dt0`/`dt_max` and FSAL reuse work as in `rk45`.
+- Stop reasons: `ReachedEnd`, `MaxSteps`, `Stalled` (a singular or non-finite factor shrinks the
+  step until it stalls) and `NonFinite` (non-finite stage/error with a valid factor).
+- Limits: `Implicit` exists only for the three double-precision built-ins; BiCGSTAB uses a
+  fixed `1e-10` relative tolerance tuned for `f64` (single-precision states need loose tests and
+  can hit the roundoff floor); no dense output/events for ROS23 yet; higher-order stiff methods
+  are future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and
+  references.
 
 ## Events (`rk45_event`, `locate_event`)
 
@@ -373,10 +409,12 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `rk45_times` fails with `std.Malformed { at }` when a requested time is out of range or out of
   order for the integration direction. `nbody_accel`/`nbody_step`/`nbody_energy` require finite
   non-negative `g` and `softening`; `nbody_accel` requires `i < bodies.len()`.
-- Not shipped yet: a stiff/implicit solver (a validated ROS23 prototype with `InnerProduct` and
-  `Implicit<M>` traits and a matrix-free BiCGSTAB path exists on the `feat/stiff-spike` branch and
-  is not part of this package surface yet), event/observer APIs on `rk853`, backward event runs,
-  and buffered trajectory output (use `rk45_times` or `rk45_each` with caller-owned storage).
+- `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
+  `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
+  non-finite factor, so the driver can shrink and retry.
+- Not shipped yet: event/observer APIs on `rk853`, backward event runs, buffered trajectory
+  output (use `rk45_times` or `rk45_each` with caller-owned storage), and ROS23 dense
+  output/events.
 
 ## Comparison with other ecosystems
 
@@ -408,11 +446,12 @@ push and record.
 | Output / observer | `rk45_each`, `rk45_times` (`t_eval`-style dense sampling), `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, pairwise) | not in SciPy/Rust `ode_solvers`; DiffEq has `NBodySimulator` |
-| Stiff / implicit | prototype on `feat/stiff-spike` (not shipped) | Radau, BDF, Rosenbrock, CVODE |
+| Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: review and promote the ROS23 stiff prototype, event/observer APIs
-on `rk853`, backward event runs, and buffered trajectory output (dense segments for plotting).
+Next steps, in priority order: event/observer APIs on `rk853`, backward event runs, dense
+segments for buffered output, hybrid multi-event robustness, and higher-order or precision-aware
+stiff follow-ups (`docs/STIFF.md`).
 
 ## Examples
 
@@ -423,14 +462,15 @@ blood run examples.orbit.main    # symplectic gravity orbit + energy
 blood run examples.bounce.main   # hybrid bouncing ball with Reset/Stop callbacks
 blood run examples.lorenz.main   # DOP853 on the Lorenz attractor
 blood run examples.nbody.main    # three-body softened gravity with N-body leapfrog
+blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinson problem
 ```
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.6.1` tag:
+Blood has no central registry: add the package straight from this repository's `v0.7.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.6.1 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.7.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -463,18 +503,20 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 
 Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
-`hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`): 95 tests covering convergence
-order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, symplectic Euler, Verlet,
-Yoshida-4, and Hermite position/velocity), exact solutions, symplectic energy envelopes, time
-reversibility including time-dependent forcing, a circular orbit, velocity-dependent drag,
-multi-scale per-component tolerances, dense-output accuracy and extrapolation for DOPRI5 and
-DOP853, controller and initial-step behavior, `dt0` / `dt_max` and default first steps,
-evaluation counts and stop reasons, rejection and exhaustion, backward integration, event
-location and direction filtering, hybrid continue/stop/reset callbacks (bouncing ball), the
-observer, requested-time sampling and its validation, N-body acceleration/energy/orbit/momentum
-and allocation behavior, overflow/subnormal span handling, non-finite derivatives,
-zero-allocation budgets, and Hermite interpolation. `blood bench` discovers the `sim.bench_*`
-benchmarks in `src/bench.blood`.
+`hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`): 111 tests
+covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
+fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite
+position/velocity), exact solutions, symplectic energy envelopes, time reversibility including
+time-dependent forcing, a circular orbit, velocity-dependent drag, multi-scale per-component
+tolerances, dense-output accuracy and extrapolation for DOPRI5 and DOP853, controller and
+initial-step behavior, `dt0` / `dt_max` and default first steps, evaluation counts and stop
+reasons, rejection and exhaustion, backward integration, event location and direction
+filtering, hybrid continue/stop/reset callbacks (bouncing ball), the observer, requested-time
+sampling and its validation, N-body acceleration/energy/orbit/momentum and allocation behavior,
+stiff linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and stop
+reasons, overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and
+Hermite interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in
+`src/bench.blood`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, module boundaries and review
 gate. Version history is in [CHANGELOG.md](CHANGELOG.md).

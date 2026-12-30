@@ -3,6 +3,27 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.7.0 - 2026-12-30
+
+### Added
+
+- Stiff solver promoted from the spike branch: `InnerProduct`, `Implicit<M>` (factor returns
+  `(Option<M>, calls)`), `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23`,
+  `ros23_jf_step`, `ros23_jf` in `src/stiff.blood`.
+- ROS23 (Shampine-Reichelt modified Rosenbrock triple, order 2, L-stable) shares `Options`,
+  `Report`, `StopReason`, exact `nfev`, automatic first step and the PI/I controller with the
+  explicit drivers; direct factor path for `f64`/`DVec2`/`DVec3`, matrix-free BiCGSTAB path for
+  any `InnerProduct` state (including `Particle<S>` and single-precision vectors).
+- `docs/STIFF.md` (method notes, measured table, limits, references) and `examples/stiff.blood`.
+- 16 stiff tests (total 111): direct and matrix-free steps, order, L-stability,
+  Prothero-Robinson, 2D/3D linear, nonlinear stiff, particle, backward, limits, non-finite
+  handling, allocation budget, single-precision smoke, stop reasons and exact `nfev`.
+
+### Changed
+
+- `InnerProduct`, `Implicit<M>` and the ROS23 drivers use the v0.4+ diagnostics (`stop`, `nfev`),
+  PI controller and Hairer-style first step. `Implicit.factor` now returns `(Option<M>, u64)`.
+
 ## 0.6.1 - 2026-12-30
 
 ### Added

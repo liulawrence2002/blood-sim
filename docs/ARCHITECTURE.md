@@ -14,6 +14,7 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper/driver and degree-7 dense output
+  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
   events.blood           terminal event location and rk45_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
   observe.blood          rk45_each accepted-step observer
@@ -22,8 +23,8 @@ src/                   library modules, all in namespace sim
   nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
   bench.blood            bench_* entry points for blood bench
   tests/                 hermetic tests in namespace sim.tests
-examples/              runnable programs (own workspace member, depends on sim via .Path)
-docs/                  this file, COMPARISON.md, ROADMAP.md
+examples/              runnable programs (own workspace member, depends on sim via .Path; includes stiff.blood)
+docs/                  this file, COMPARISON.md, ROADMAP.md, STIFF.md, LOOP.md, ISSUES.md
 .github/workflows/     CI
 ```
 
@@ -45,6 +46,8 @@ does not change public paths. Tests live under `src/tests/` because the package 
 | `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `stopped`). |
 | `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
 | `Body<S>` | `{mass, particle}` for `nbody_accel`, `nbody_step`, `nbody_energy`. |
+| `InnerProduct` / `Implicit<M>` | Stiff-solver traits: `dot(a, b)` for matrix-free Krylov solves; `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor. |
+| `Ros23Step<S>` | Stiff attempt: `{ state, error, dt_next }`; `error <= 1.0` accepts. |
 
 ## Shared internal helpers
 
@@ -63,7 +66,9 @@ modules. Changing a signature means updating every caller.
 | `HYBRID_PROBE` | `1e-4` step fraction used by `rk45_hybrid` to learn the outgoing side when a step starts on a root. |
 
 `dop853.blood` has its own core (`dop853_core`, `dop853_dense`) but reuses `finite`, `first_step`,
-`cap_step`, `Options`, `Report`, `StopReason` and `Space.scaled_error`.
+`cap_step`, `Options`, `Report`, `StopReason` and `Space.scaled_error`. `stiff.blood` reuses the
+same helpers plus `SAFETY`, `MIN_FACTOR`, `MAX_FACTOR` and `PI_BETA` for its `-1/3` PI/I
+controller.
 
 ## Driver invariants
 
@@ -132,6 +137,22 @@ formula for a single body; `nbody_energy` sums kinetic energy plus the softened 
 they never produce NaN. All helpers are `O(N^2)` and allocation-free; `g` and `softening` require
 finite non-negative values, and `nbody_accel` requires `i < bodies.len()`.
 
+## Stiff solver (`stiff.blood`)
+
+`InnerProduct` adds `dot` to `Space` for matrix-free Krylov operations; `Implicit<M>` factors and
+solves the shifted system `W = I - a J` (one factor reused by all three ROS23 stages; built-in for
+`f64`, `DVec2`, `DVec3`, with FD Jacobian columns). `ros23`/`ros23_step` use the direct factor;
+`ros23_jf`/`ros23_jf_step` use BiCGSTAB with FD Jacobian-vector products for any `InnerProduct`
+state. Both advance with the L-stable second-order formula and estimate error by
+`(dt/6)(k1 - 2k2 + k3)` through `Space.scaled_error`. `Options.pi` selects the PI or I-only
+controller with exponent `-1/3`. The cores return the exact number of field evaluations so
+`Report.nfev` matches the calls (direct scalar attempt: time derivative + factor column + two
+field evaluations = 4 calls; `DVec2` 5, `DVec3` 6; matrix-free counts each BiCGSTAB JVP). A
+singular/non-finite factor makes the attempt fail (`ok = false`), so the driver shrinks `dt`
+until retry succeeds or the step stalls (`Stalled`); a non-finite stage/error with a valid factor
+stops immediately (`NonFinite`). `docs/STIFF.md` records method notes, measured tables and
+limits (no dense output/events yet, fixed inner tolerance `1e-10`, single-precision caveat).
+
 ## Benchmarks
 
 `src/bench.blood` exposes `pub fn bench_*(mut b: std.perf.Bencher) -> u64` entry points discovered
@@ -144,7 +165,8 @@ work cannot be elided. Use `blood bench --save NAME` / `--compare NAME` to catch
 - Tests live in `src/tests/*_tests.blood` (namespace `sim.tests`). Shared helpers: `near`
   (`ode_tests.blood`), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field`
   (`adaptive_tests.blood`), `harmonic_accel`/`harmonic_field`/`forced_accel`
-  (`mechanics_tests.blood`). Feature helpers are prefixed `dop853_`, `hybrid_` and `nbody_`.
+  (`mechanics_tests.blood`). Feature helpers are prefixed `dop853_`, `hybrid_`, `nbody_` and
+  `stiff_`.
 - Assert observable behavior: convergence-order ratios, closed-form solutions, energy envelopes
   over a whole run, event times, `nfev`/`stop`, allocation budgets. Avoid pinning controller
   constants or a single phase.

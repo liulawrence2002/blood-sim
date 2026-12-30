@@ -1,0 +1,113 @@
+# Stiff integration: ROS23
+
+`src/stiff.blood` adds a stiff solver family to `sim`: the modified Rosenbrock triple
+(order 2, L-stable) from Shampine & Reichelt (1997), also known as MATLAB `ode23s` and
+OrdinaryDiffEq `Rosenbrock23`. It shares `Options`, `Report`, `StopReason`, exact `nfev`, the
+automatic Hairer first step and the PI/I controller with the explicit drivers.
+
+## Public surface
+
+```blood
+pub trait InnerProduct {
+    fn dot(a: Self, b: Self) -> f64
+}
+```
+Implemented for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` and
+`Particle<S>` where `S: InnerProduct + Space + Copy`.
+
+```blood
+pub trait Implicit<M> {
+    fn factor(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, a: f64) -> (Option<M>, u64)
+    fn solve(m: M, b: Self) -> Self
+}
+```
+`factor` builds `W = I - a J` by forward differences and returns its inverse factor (or `None`
+when singular or non-finite) plus the number of field evaluations it made. Built-in impls:
+`f64` (`M = f64`), `math.DVec2` (`M = (DVec2, DVec2)`), `math.DVec3`
+(`M = (DVec3, DVec3, DVec3)`).
+
+```blood
+pub const ROS23_D: f64 = 0.2928932188134524    // 1 / (2 + sqrt(2))
+pub const ROS23_E32: f64 = 7.414213562373095  // 6 + sqrt(2)
+
+pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64 }
+
+pub fn ros23_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn ros23<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+
+pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+```
+
+- **Direct path** (`ros23`, `ros23_step`): one FD Jacobian factor per step is reused by all
+  three stages. Supported states are `f64`, `math.DVec2` and `math.DVec3`.
+- **Matrix-free path** (`ros23_jf`, `ros23_jf_step`): each `W^-1 b` is a BiCGSTAB solve whose
+  operator applies `J` by finite-difference Jacobian-vector products. Works for any
+  `InnerProduct` state, including `f32`, `math.Vec2`/`Vec3` and `Particle<S>`.
+- Both paths advance with the second-order L-stable formula (no local extrapolation) and use
+  `(dt / 6) (k1 - 2 k2 + k3)` as the third-order local error estimate through
+  `Space.scaled_error`. `Options.pi` selects PI or I-only control with exponent `-1/3`, the same
+  safety `0.9` and clamp `[0.2, 5.0]` as the explicit drivers.
+- Forward and backward time (`t1 < t0` works), zero span returns `y0` without calling `f`,
+  `dt0`/`dt_max` and the automatic first step behave as in `rk45`, and accepted steps reuse the
+  endpoint derivative `f2` (FSAL).
+
+## Diagnostics and stop reasons
+
+- `nfev` counts every call to `f` exactly. For the direct path each successful attempt costs
+  `1` time-derivative difference + `n` Jacobian columns + `2` stage values (`n` is 1, 2 or 3),
+  so scalar `y' = -y` costs `4` calls per attempt; the initial evaluation and the optional
+  automatic-first-step probe are counted too. Failures inside the factor are counted with the
+  columns they made before returning `None`. For `ros23_jf`, each BiCGSTAB Jacobian-vector
+  product is counted as it happens.
+- `stop` is `ReachedEnd`, `MaxSteps`, `Stalled` or `NonFinite`. A singular or non-finite factor
+  rejects the attempt and shrinks the step; if the shrink stalls, the run returns
+  `stop = Stalled`. A non-finite stage/error with a valid factor stops immediately with
+  `stop = NonFinite`. `exhausted` is true for `MaxSteps`, `Stalled` and `NonFinite`.
+
+## What it is good at and what to expect
+
+- L-stable: for `y' = lambda y` with very negative `lambda`, a large candidate step contracts
+  instead of blowing up like DOPRI5. On the Prothero-Robinson problem and very stiff linear
+  systems the step count stays roughly independent of stiffness while `rk45` grows with it.
+- Order 2 with a conservative embedded error estimate: at tight tolerances and mild stiffness
+  DOPRI5 or DOP853 can still need fewer steps. Keep `rk45`/`rk853` for non-stiff work and use
+  `ros23` when stiffness dominates.
+- The error is controlled component-wise by `Space.scaled_error`; as with any adaptive solver
+  the tolerance bounds the local error estimate, not the global error.
+
+## Measured prototype notes
+
+These numbers were measured during the prototype review on the same machine and tolerances
+(`rtol = 1e-6`, `atol = 1e-9` unless noted); use them for relative guidance, not as a guarantee:
+
+| Problem | `rk45` steps | `ros23` steps | `ros23_jf` steps |
+| --- | --- | --- | --- |
+| Prothero-Robinson `lambda = -1000`, `[0, 1]` | 357 | 405 | 405 |
+| Prothero-Robinson `lambda = -1e5`, `[0, 1]` | 30,223 | 642 | 642 |
+| `y' = -1000 y`, `[0, 10]` | 3,069 | 368 | 368 |
+| 2D stiff linear (`eig -1, -1000`), `[0, 10]` | 3,045 | 435 | 435 |
+| Stiff damped particle, `[0, 10]` | 322 | no `Implicit` impl | 122 |
+
+## Limitations and follow-ups
+
+- `Implicit<M>` exists only for `f64`, `math.DVec2` and `math.DVec3`; other states use the
+  matrix-free path.
+- The BiCGSTAB relative tolerance is a fixed `1e-10` tuned for `f64` states; single-precision
+  states pass loose tests but can hit a roundoff floor. A precision-aware inner tolerance and
+  preconditioning are future work.
+- Jacobians are forward differences; a user-supplied Jacobian/product would save evaluations.
+- No dense output, events, observers or requested-time sampling for ROS23 yet.
+- Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
+
+## References
+
+- Shampine & Reichelt, "The MATLAB ODE Suite", SIAM J. Sci. Comput. 18(1), 1997, section 4.1:
+  https://doi.org/10.1137/S1064827594276424
+- SciPy `Radau`: https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.Radau.html
+- SciPy `BDF`: https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.BDF.html
+- SUNDIALS CVODE mathematics: https://sundials.readthedocs.io/en/latest/cvode/Mathematics_link.html
+- Boost.Odeint steppers: https://www.boost.org/doc/libs/1_85_0/libs/numeric/odeint/doc/html/boost_numeric_odeint/odeint_in_detail/steppers.html
+- OrdinaryDiffEq Rosenbrock methods: https://docs.sciml.ai/DiffEqDocs/stable/solvers/ode_solve/
+- KPP Rosenbrock methods: https://kpp.readthedocs.io/en/latest/num_methods/rosenbrock-methods.html
+- van der Vorst, BiCGSTAB (1992): https://doi.org/10.1137/0913035
