@@ -140,8 +140,10 @@ let p = sim.rk4_step(damped, 0.0, sim.Particle.at(1.0), 0.001)
 Blood has no central registry: add the package straight from this repository's `v0.1.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.1.0
+blood pkg add github:liulawrence2002/blood-sim@v0.1.0 --name sim
 ```
+
+(`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
 
 For a local checkout next to your project:
 
