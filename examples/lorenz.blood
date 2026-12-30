@@ -1,0 +1,19 @@
+/// Lorenz attractor with the high-order DOP853 solver and tight tolerances.
+///
+/// Run from the repository root: `blood run examples.lorenz.main`
+namespace examples.lorenz
+
+fn lorenz(t: f64, s: math.DVec3) -> math.DVec3 {
+    math.DVec3.new(
+        10.0 * (s.y - s.x),
+        s.x * (28.0 - s.z) - s.y,
+        s.x * s.y - (8.0 / 3.0) * s.z,
+    )
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report = sim.rk853(lorenz, 0.0, math.DVec3.new(1.0, 1.0, 1.0), 10.0, options)
+    std.sys.Stdio.write_out("rk853: steps=${report.steps} rejected=${report.rejected} nfev=${report.nfev}\n")?
+    std.sys.Stdio.write_out("state = (${report.state.x}, ${report.state.y}, ${report.state.z})\n")?
+}

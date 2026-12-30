@@ -1,0 +1,24 @@
+/// Gravity orbit: velocity Verlet keeps a circular orbit and its energy on a bounded shell.
+///
+/// Run from the repository root: `blood run examples.orbit.main`
+namespace examples.orbit
+
+fn gravity(t: f64, x: math.DVec2) -> math.DVec2 {
+    let r = x.length()
+    x.scale(-1.0 / (r * r * r))
+}
+
+fn energy(p: sim.Particle<math.DVec2>) -> f64 {
+    0.5 * p.vel.dot(p.vel) - 1.0 / p.pos.length()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let start = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let steps: u64 = 4000u64
+    let dt = std.f64.TAU / steps.to_f64()
+    let orbit = loop (i: u64 = 0, p: sim.Particle<math.DVec2> = start) {
+        if i == steps { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(gravity, i.to_f64() * dt, p, dt))
+    }
+    std.sys.Stdio.write_out("after one period: pos=(${orbit.pos.x}, ${orbit.pos.y}) energy=${energy(orbit)}\n")?
+}

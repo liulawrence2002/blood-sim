@@ -1,0 +1,87 @@
+# Contributing
+
+Thanks for helping improve `sim`. This is a pre-1.0 Blood package; APIs may change between
+minor releases, and every change should keep the gates in this file green.
+
+## Setup
+
+Requirements: Blood `0.0.28` (or the version used by CI), Clang 16+, and the platform linker
+requirements from the [Blood install guide](https://github.com/anomalyco/blood). On Windows,
+install the release archive with the official `install.ps1`.
+
+From the repository root:
+
+```sh
+blood check
+blood lint
+blood test
+blood test --release
+blood run examples.orbit.main
+blood run examples.bounce.main
+blood run examples.lorenz.main
+```
+
+## Layout and boundaries
+
+- `src/` holds the library modules (namespace `sim`). `src/tests/` holds the hermetic tests in
+  `namespace sim.tests`.
+- `adaptive.blood` owns `Options`, `Report`, `StopReason`, `step_factor`, `first_step`,
+  `cap_step`, `rk45_attempt` and the DOPRI5 driver. `observe.blood`, `events.blood`,
+  `hybrid.blood` and `dop853.blood` reuse those private helpers; signature changes must update
+  every caller and all driver tests.
+- `docs/ARCHITECTURE.md` documents the shared helper contracts and driver invariants. Keep it
+  current when you change them.
+- `examples/` is a separate workspace member with its own `package.blood`; examples depend on
+  `sim` through the workspace `.Path` dependency. Do not import them from the library.
+- `docs/` holds architecture, comparison and roadmap notes. `CHANGELOG.md` gets an entry for
+  every released change.
+
+## Adding a feature
+
+1. Write down the public shape first: types, fields, preconditions (`requires`), diagnostics
+   (`stop`, `nfev`) and how it behaves on zero spans, backward time and non-finite inputs.
+2. Add tests in `src/tests/` that assert observable behavior against closed-form solutions,
+   reference values, convergence-order ratios or allocation budgets. Do not pin controller
+   constants or a single phase unless the constant is part of the documented contract.
+3. Keep zero allocations on hot paths and cover new paths with `@budget(max_heap_allocs: 0)`.
+4. Update `README.md` for user-facing behavior, `docs/ARCHITECTURE.md` for internal contracts
+   and `CHANGELOG.md` for the release.
+5. Run the full gate above, plus `blood run` for any example you touched.
+
+## Tests and helpers
+
+- Test files are `src/tests/*_tests.blood` in `namespace sim.tests`.
+- Shared helpers live in one file each: `near` in `ode_tests.blood`; `exp_field`,
+  `oscillator_field`, `nan_field`, `inf_field`, `zero_field` in `adaptive_tests.blood`;
+  `harmonic_accel`, `harmonic_field`, `forced_accel` in `mechanics_tests.blood`.
+- Feature-specific helper names get a prefix (`dop853_`, `hybrid_`) to avoid duplicate
+  definitions when files merge.
+- `requires` clauses can only use plain comparisons/arithmetic on `f64`; use the private
+  `finite(x)` helper in `adaptive.blood` instead of `std.f64.is_finite`.
+
+## Style
+
+- Follow `blood guide style` and `blood guide naming`. Generic steppers take `S: Space + Copy`;
+  use method syntax on `Space` values (`y.add(k.scale(dt))`). Document every public item with
+  `///` comments, including fields and error conditions.
+- Drive free functions with named functions or inline closures whose parameter types are pinned
+  by the call. Stored closures cannot capture in Blood.
+- Keep diffs focused. Do not mix a refactor with a behavior change in the same commit.
+
+## Releasing
+
+1. Bump `version` in `package.blood` and add the `CHANGELOG.md` entry.
+2. Run the full gate in debug and release.
+3. Commit, tag `vX.Y.Z`, and push `main` and the tag.
+4. Verify a fresh consumer:
+
+```sh
+blood pkg add github:liulawrence2002/blood-sim@vX.Y.Z --name sim
+blood pkg add math   # only if the consumer names math.* types directly
+```
+
+## Stiff solver work
+
+The ROS23 prototype and `STIFF_DESIGN.md` live on branch `feat/stiff-spike`, not on `main`.
+Before promoting it, read `docs/ROADMAP.md` for the review items (trait naming, `Implicit` impls,
+linear tolerance, user-supplied Jacobian/JVP, diagnostics).

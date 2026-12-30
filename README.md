@@ -14,7 +14,7 @@ Built and tested with Blood `0.0.28`.
 
 ## What's inside
 
-| File | Exports |
+| Module (`src/`) | Exports |
 | --- | --- |
 | `space.blood` | `Space` trait (with per-component `scaled_error`); impls for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` |
 | `ode.blood` | `euler_step`, `midpoint_step`, `rk4_step` for `y' = f(t, y)` |
@@ -24,6 +24,9 @@ Built and tested with Blood `0.0.28`.
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `mechanics.blood` | `Particle<S>` (`pos`, `vel`), `Particle.at/new/derivative/kinetic_energy/hermite`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step` |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the modules share private helpers and
+how the driver contracts fit together.
 
 Every stepper is generic over any `S: sim.Space + Copy`, so the same code advances a scalar, a 2D
 or 3D `math` double-precision vector, a single-precision game vector, or your own state type.
@@ -42,6 +45,20 @@ pub trait Space {
 `Particle<S>` is itself a `Space`, so `Particle<S>` works with every first-order stepper too
 (`rk4_step`, `midpoint_step`, `euler_step`, `rk45`, `rk853`, `rk45_each`, `rk45_event`,
 `rk45_hybrid`, `locate_event`).
+
+## Repository layout
+
+```text
+blood-sim/
+├── package.blood          # sim library package (sources in src/)
+├── workspace.blood        # members: "." (sim) and "examples"
+├── src/                   # library modules (namespace sim)
+│   └── tests/             # hermetic tests (namespace sim.tests)
+├── examples/              # runnable programs (own workspace member)
+├── docs/                  # architecture, comparison, roadmap
+├── README.md, CHANGELOG.md, CONTRIBUTING.md, AGENTS.md, LICENSE
+└── .github/workflows/ci.yml
+```
 
 ## Fixed-step ODEs (`y' = f(t, y)`)
 
@@ -309,7 +326,9 @@ Researched against SciPy `solve_ivp` (`RK45`, `DOP853`, `Radau`, `BDF`, `LSODA`,
 output, backward), Rust `ode_solvers` (`Rk4`, `Dopri5`, `Dop853`, dense output, PI controller,
 output models), Boost.Odeint (fixed/adaptive steppers, observers, integraters, symplectic Euler,
 RKN), Julia `DifferentialEquations.jl` (large solver suite, callbacks, dense output, saveat) and
-SUNDIALS CVODE/ARKODE (stiff multistep/implicit, rootfinding).
+SUNDIALS CVODE/ARKODE (stiff multistep/implicit, rootfinding). Sources and detailed notes are in
+[docs/COMPARISON.md](docs/COMPARISON.md); the prioritized next steps are in
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 | Capability | `sim` v0.4.0 | SciPy / Rust `ode_solvers` / odeint / DiffEq |
 | --- | --- | --- |
@@ -330,12 +349,22 @@ SUNDIALS CVODE/ARKODE (stiff multistep/implicit, rootfinding).
 Next steps, in priority order: review and promote the ROS23 stiff prototype, event/observer APIs
 on `rk853` and backward event runs, multi-body force helpers, and buffered trajectory output.
 
-## Using it
+## Examples
 
-Blood has no central registry: add the package straight from this repository's `v0.4.0` tag:
+The `examples/` workspace member contains runnable programs (see [examples/README.md](examples/README.md)):
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.4.0 --name sim
+blood run examples.orbit.main    # symplectic gravity orbit + energy
+blood run examples.bounce.main   # hybrid bouncing ball with Reset/Stop callbacks
+blood run examples.lorenz.main   # DOP853 on the Lorenz attractor
+```
+
+## Using it
+
+Blood has no central registry: add the package straight from this repository's `v0.5.0` tag:
+
+```sh
+blood pkg add github:liulawrence2002/blood-sim@v0.5.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -360,10 +389,12 @@ Then, from `my-app`, run `blood pkg add ../simulation`.
 ```sh
 blood check
 blood test
+blood test --release
 blood lint
+blood run examples.orbit.main
 ```
 
-Tests live in `*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
+Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
 `hybrid_tests.blood`): 83 tests covering convergence order of every stepper (Euler, midpoint,
 RK4, DOPRI5, DOP853, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity), exact
@@ -374,6 +405,9 @@ accuracy and extrapolation for DOPRI5 and DOP853, controller and initial-step be
 backward integration, event location and direction filtering, hybrid continue/stop/reset
 callbacks (bouncing ball), the observer, overflow/subnormal span handling, non-finite
 derivatives, zero-allocation budgets, and Hermite interpolation.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, module boundaries and review
+gate. Version history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

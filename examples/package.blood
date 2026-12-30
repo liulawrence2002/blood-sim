@@ -1,0 +1,11 @@
+/// Runnable example programs for `sim`. Not part of the library API; depends on the root
+/// package through the workspace.
+Package {
+    name: "examples"
+    src: "."
+    caps: [.Stdio]
+    deps: [
+        Dep { name: "sim", source: .Path { path: ".." } }
+        Dep { name: "math", source: .Blood }
+    ]
+}

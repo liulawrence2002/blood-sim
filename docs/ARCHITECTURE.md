@@ -1,0 +1,120 @@
+# Architecture
+
+`sim` is a pure-Blood, capability-free library (`caps: []`) that integrates ODEs and particle
+systems over any state type implementing `Space`. This note describes the module boundaries,
+shared internal helpers and the invariants the tests enforce.
+
+## Repository layout
+
+```text
+package.blood          the sim library package (name "sim", src "src")
+workspace.blood        workspace members: "." (sim) and "examples"
+src/                   library modules, all in namespace sim
+  space.blood            Space trait and built-in vector-space impls
+  ode.blood              fixed-step Euler, midpoint, RK4
+  adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
+  dop853.blood           DOP853 stepper/driver and degree-7 dense output
+  events.blood           terminal event location and rk45_event
+  hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
+  observe.blood          rk45_each accepted-step observer
+  mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Hermite interpolation
+  tests/                 hermetic tests in namespace sim.tests
+examples/              runnable programs (own workspace member, depends on sim via .Path)
+docs/                  this file, COMPARISON.md, ROADMAP.md
+.github/workflows/     CI
+```
+
+Internal subfolders keep the parent namespace (`sim`), so moving a file between `src/` folders
+does not change public paths. Tests live under `src/tests/` because the package sets
+`src: "src"`.
+
+## Type surface
+
+| Type | Role |
+| --- | --- |
+| `Space` | State vector: `zero`, `add`, `sub`, `scale`, `norm`, `scaled_error`. Implemented for `f64`, `f32`, `math.DVec2/DVec3/Vec2/Vec3`; `Particle<S>` forwards to `S`. |
+| `Options` | Shared solver choices: `rtol`, `atol`, `dt_max`, `dt0`, `max_steps`, `pi`. Defaults documented in README. |
+| `Dense<S>` / `Dense853<S>` | Quartic (DOPRI5) and degree-7 (DOP853) continuous interpolants with `eval(theta)`. |
+| `Step<S>` / `Step853<S>` | One attempt: candidate `state`, scaled `error`, signed `dt_next`, `dense`. `accepted()` is `error <= 1.0`. |
+| `Report<S>` | Driver result: `state`, `t`, `steps`, `rejected`, signed `dt_next`, `exhausted`, `stop`, `nfev`. |
+| `StopReason` | `ReachedEnd`, `Event`, `MaxSteps`, `Stalled`, `NonFinite`. `exhausted` is true for the last three. |
+| `EventHit<S>` / `EventReport<S>` | Located crossing `{t, state, g}` and terminal event run result (adds `found`, `stop`, `nfev`). |
+| `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `stopped`). |
+| `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
+
+## Shared internal helpers
+
+These live at file scope in `adaptive.blood` (private, namespace `sim`) and are reused by other
+modules. Changing a signature means updating every caller.
+
+| Helper | Contract |
+| --- | --- |
+| `finite(x)` | Finite-float predicate usable inside `requires` clauses (`std.f64.is_finite` is not). |
+| `step_factor(error, err_prev, options)` | PI/I step-size factor: safety `0.9`, clamp `[0.2, 5.0]`, exponent `-0.2`, PI damping `(err_prev/error)^0.04` when `options.pi`. |
+| `first_step(f, t0, y0, t1, k0, options) -> FirstStep` | Hairer-style automatic first step; returns signed `dt` and `probes` (0 or 1 extra `f` call). Explicit `dt0 > 0` skips probing. Falls back to a whole-interval step when the estimate cannot advance `t0`. |
+| `cap_step(next, options, sgn)` | Caps a signed step suggestion by `dt_max` while preserving direction. |
+| `rk45_attempt(f, t, y, dt, k1, options, err_prev) -> Step<S>` | One DOPRI5 attempt with FSAL; owns the finite `dt_next` cap; always calls `f` 6 times after `k1`. |
+| `crossed(g0, g1, direction)` | Event sign-change test for `Any`, `Rising`, `Falling`. |
+| `locate_event(dense, event, t, dt, event_options)` | Bisection on `theta` over one dense step; foreground terminal event helper. |
+| `HYBRID_PROBE` | `1e-4` step fraction used by `rk45_hybrid` to learn the outgoing side when a step starts on a root. |
+
+`dop853.blood` has its own core (`dop853_core`, `dop853_dense`) but reuses `finite`, `first_step`,
+`cap_step`, `Options`, `Report`, `StopReason` and `Space.scaled_error`.
+
+## Driver invariants
+
+- **Preconditions**: every driver requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max`,
+  `dt0`; positive tolerances; non-negative `dt_max`/`dt0`; positive `max_steps`; event options
+  require finite positive `tol` and positive `max_iter`. Violations trap `requires_violation`.
+- **Zero span**: returns `y0` at `t1` with `steps = 0`, `nfev = 0`, `stop = ReachedEnd` and no
+  `f` call. `rk45_each` still calls its observer once; `rk45_hybrid` evaluates `event` for `g`.
+- **FSAL and evaluation counts**: `rk45_step` calls `f` 7 times. In drivers, accepted attempts
+  reuse the last derivative as the next first stage, so each attempt costs 6 new `f` calls for
+  DOPRI5 (12 for DOP853, whose driver skips the three dense-only stages). With a probe from the
+  automatic first step: `nfev = 2 + 6 * (steps + rejected)` for DOPRI5 and
+  `2 + 12 * (steps + rejected)` for DOP853; with explicit `dt0` the leading 2 becomes 1.
+  A non-finite initial derivative skips probing. `rk45_hybrid` adds one call per `Reset`.
+- **Error scaling**: `Space.scaled_error` weights each component by
+  `atol + rtol * max(|y|, |y_next|)`; vectors use RMS, `Particle` uses max of the position and
+  velocity measures. Use this instead of inventing another norm.
+- **Finite steps**: `rk45_attempt` and `dop853_core` cap `dt_next` at `±std.f64.MAX` when
+  `dt * factor` overflows. A finite `t0`/`t1` whose span overflows is rejected by `requires`.
+- **Non-finite derivatives**: drivers stop immediately with `stop = NonFinite`, `exhausted = true`
+  and the offending attempt counted as rejected; `t`/`state` stay at the last accepted point.
+- **Controller history**: rejected attempts reset `err_prev` to zero and retry with I-only
+  control; accepted attempts pass their scaled error forward.
+- **Backward time**: `rk45`, `rk45_each`, `rk853` and the step functions accept negative `dt`;
+  `dt_next` is signed and steering follows the interval direction. Event and hybrid drivers are
+  forward-only (`t1 >= t0`).
+
+## Event and hybrid semantics
+
+- Events are zeros of `event(t, y)`, located on the dense interpolant of the accepted step.
+  `g(t0, y0) == 0` is suppressed. Crossings are detected from endpoint signs, so even numbers of
+  roots inside one step can be missed; bound the step with `dt_max` for oscillatory events.
+- `EventOptions.tol` is the bracket width in time, not a bound on event-time error. Event-time
+  accuracy is limited by the `O(dt^5)` (DOPRI5) interpolation error; rejected attempts never call
+  `event`.
+- `rk45_hybrid` calls `on_event` for the first qualifying root in the accepted step. `Continue`
+  finishes the step and uses the endpoint `g` for the next step's start, so the same root is not
+  re-tested. `Stop` returns the dense event state with `stop = Event`. `Reset(new_state)` sets the
+  state at the event time, recomputes `k1 = f(t_event, new_state)` for FSAL and caps the next step
+  by the remaining interval. If the start of a step is a root, the driver probes at `theta =
+  1e-4` to decide the crossing side; arcs shorter than that probe stop producing hits (a Zeno
+  guard, documented in README).
+- Callbacks are inline closures or named functions; stored closures cannot capture in Blood and
+  callbacks cannot fail or be stored by the driver.
+
+## Testing strategy
+
+- Tests live in `src/tests/*_tests.blood` (namespace `sim.tests`). Shared helpers: `near`
+  (`ode_tests.blood`), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field`
+  (`adaptive_tests.blood`), `harmonic_accel`/`harmonic_field`/`forced_accel`
+  (`mechanics_tests.blood`). Feature helpers are prefixed `dop853_` and `hybrid_`.
+- Assert observable behavior: convergence-order ratios, closed-form solutions, energy envelopes
+  over a whole run, event times, `nfev`/`stop`, allocation budgets. Avoid pinning controller
+  constants or a single phase.
+- Zero-allocation wrappers use `@budget(max_heap_allocs: 0)` and cover fixed, adaptive, dense,
+  event, hybrid and observer paths.
+- Gates: `blood check`, `blood lint`, `blood test`, `blood test --release`, plus running the
+  examples. CI runs the same on Ubuntu 24.04.

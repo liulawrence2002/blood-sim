@@ -1,0 +1,28 @@
+/// Bouncing ball with hybrid event callbacks: impact resets the velocity until it gets small.
+///
+/// Run from the repository root: `blood run examples.bounce.main`
+namespace examples.bounce
+
+fn cannon(t: f64, s: math.DVec2) -> math.DVec2 { math.DVec2.new(s.y, -0.5) }
+
+fn ground(t: f64, s: math.DVec2) -> f64 { s.x }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let events: Vec<f64> = []
+    let options = sim.Options { rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let event_options = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let report = sim.rk45_hybrid(
+        cannon, ground, 0.0, math.DVec2.new(0.0, 10.0), 100.0, options, event_options,
+    ) { hit =>
+        events.push(hit.t)
+        if hit.state.y < -4.9 {
+            sim.EventAction.Reset(math.DVec2.new(0.0, -hit.state.y * 0.5))
+        } else {
+            sim.EventAction.Stop
+        }
+    }
+    std.sys.Stdio.write_out("impacts: ${events.len()} (stopped=${report.stopped}, nfev=${report.nfev})\n")?
+    for t in events {
+        std.sys.Stdio.write_out("  impact at t = $t\n")?
+    }
+}

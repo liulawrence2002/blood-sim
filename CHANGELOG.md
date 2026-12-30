@@ -1,0 +1,88 @@
+# Changelog
+
+All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
+backward compatibility.
+
+## 0.5.0 - 2026-12-30
+
+### Changed
+
+- Repository layout: library modules moved to `src/` and tests to `src/tests/`; `package.blood`
+  now sets `src: "src"`. Public API and symbol paths are unchanged.
+- Added root `workspace.blood` with the root `sim` package and a new `examples/` member.
+- `README.md` reorganized around quickstart, API sections, examples, repository layout and links
+  to `docs/ARCHITECTURE.md`, `docs/COMPARISON.md`, `docs/ROADMAP.md`.
+- `AGENTS.md` updated for the new layout and shared helper contracts.
+
+### Added
+
+- `examples/orbit.blood`, `examples/bounce.blood`, `examples/lorenz.blood` and
+  `examples/README.md`.
+- `CONTRIBUTING.md`, `CHANGELOG.md`, `docs/ARCHITECTURE.md`, `docs/COMPARISON.md`,
+  `docs/ROADMAP.md`.
+- GitHub Actions workflow `.github/workflows/ci.yml` running check, lint, tests (debug and
+  release) and the examples on Ubuntu 24.04.
+
+## 0.4.0 - 2026-12-30
+
+### Added
+
+- Dormand-Prince 8(5,3) (`rk853`, `rk853_step`, `Step853`, `Dense853`) with degree-7 dense
+  output; coefficients bit-verified against SciPy `dop853_coefficients.py`.
+- Hybrid event callbacks (`rk45_hybrid`, `EventAction { Continue, Stop, Reset }`,
+  `HybridReport`) with root-at-start probe.
+- `Options.pi` PI step-size controller (default) with I-only fallback; Hairer-style automatic
+  first step with fallback; `StopReason` and exact `nfev` on `Report`, `EventReport` and
+  `HybridReport`.
+
+### Changed
+
+- Non-finite derivatives now stop immediately with `stop = NonFinite` instead of shrinking to a
+  stall.
+- `rk45`, `rk45_each`, `rk45_event`, `rk45_hybrid` and `rk853` share the PI controller, first-step
+  heuristic and diagnostics conventions.
+- 83 tests (debug and release), zero-allocation budgets extended to DOP853, hybrid and event
+  paths.
+
+### Branches
+
+- `feat/stiff-spike`: ROS23 prototype with `InnerProduct`/`Implicit<M>` traits and matrix-free
+  BiCGSTAB, not part of the package surface.
+
+## 0.3.0 - 2026-12-30
+
+### Added
+
+- Terminal event location on dense output: `Direction`, `EventOptions`, `EventHit`,
+  `EventReport`, `locate_event`, `rk45_event`.
+- Accepted-step observer `rk45_each`.
+- Backward time integration in `rk45_step`, `rk45` and `rk45_each`.
+
+### Fixed
+
+- Finite `t0`/`t1` with overflowing span no longer burns `max_steps`; `finite(t1 - t0)` is
+  required and `dt_next` is capped at `±std.f64.MAX`.
+- Subnormal/narrow spans fall back to a whole-interval first step instead of exhausting with zero
+  attempts.
+- Documentation corrections for dense endpoints, Hermite velocity order, non-finite derivatives,
+  install requirements and coverage claims.
+
+## 0.2.0 - 2026-12-30
+
+### Added
+
+- Per-component error scaling via `Space.scaled_error`; multi-scale tolerance test.
+- FSAL reuse in the DOPRI5 driver.
+- Quartic dense output on `Step.dense` (`Dense.eval`).
+- `Options.dt0` for an explicit first step.
+- Fourth-order Yoshida symplectic stepper (`yoshida4_step`).
+- Cubic Hermite particle interpolation (`Particle.hermite`).
+- Zero-allocation budget test.
+
+## 0.1.0 - 2026-12-30
+
+### Added
+
+- Initial version: `Space` trait and vector-space impls, fixed-step `euler_step`,
+  `midpoint_step`, `rk4_step`, adaptive DOPRI5 (`rk45_step`, `rk45`), `Particle` mechanics
+  (`symplectic_euler_step`, `velocity_verlet_step`, `kinetic_energy`), 16 tests.

@@ -1,0 +1,4 @@
+/// The `sim` library package (root, sources under `src/`) and runnable `examples/`.
+Workspace {
+    members: [".", "examples"]
+}
