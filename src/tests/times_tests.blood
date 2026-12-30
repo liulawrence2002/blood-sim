@@ -1,0 +1,132 @@
+/// Hermetic tests for dense-output sampling at requested times.
+namespace sim.tests
+
+test "rk45_times samples exp at requested times" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 0.25, 0.5, 1.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted
+    assert report.t == 1.0
+    assert ts.len() == 4u64
+    for i in 0..ts.len() {
+        assert near(ys[i], std.f64.exp(ts[i]), 1.0e-8)
+    }
+    assert ts[0] == 0.0 && ts[3] == 1.0
+    let plain = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev
+    assert report.state == plain.state
+}
+
+test "rk45_times samples a backward run and several times inside one step" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.rk45_times(exp_field, 1.0, std.f64.E, 0.0, options, [1.0, 0.75, 0.25, 0.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted
+    assert report.t == 0.0
+    assert near(report.state, 1.0, 1.0e-9)
+    assert ts.len() == 4u64
+    assert ts[0] == 1.0 && ts[3] == 0.0
+    for i in 0..ts.len() {
+        assert near(ys[i], std.f64.exp(ts[i]), 1.0e-8)
+    }
+
+    // Force a large first step so several requested times fall inside one dense step.
+    let coarse: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.5, ..sim.Options.default() }
+    let fine_t: Vec<f64> = []
+    let fine_y: Vec<f64> = []
+    let dense_run = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, coarse, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 1.0]) { t, y =>
+        fine_t.push(t)
+        fine_y.push(y)
+    }?
+    assert !dense_run.exhausted
+    assert fine_t.len() == 7u64
+    for i in 0..fine_t.len() {
+        assert near(fine_y[i], std.f64.exp(fine_t[i]), 1.0e-6)
+    }
+}
+
+test "rk45_times handles duplicates, empty times and a zero span" {
+    let options: sim.Options = sim.Options.default()
+    let seen: Vec<f64> = []
+    let dup = sim.rk45_times(exp_field, 0.0, 1.0, 0.5, options, [0.0, 0.0, 0.5, 0.5]) { t, _ =>
+        seen.push(t)
+    }?
+    assert !dup.exhausted
+    assert seen.len() == 4u64
+    assert seen[0] == 0.0 && seen[1] == 0.0 && seen[2] == 0.5 && seen[3] == 0.5
+
+    let none = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, options, [], { _, _ => () })?
+    let plain = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    assert none.state == plain.state && none.steps == plain.steps && none.nfev == plain.nfev
+
+    let zero_seen: Vec<f64> = []
+    let zero = sim.rk45_times(exp_field, 2.0, 5.0, 2.0, options, [2.0, 2.0]) { t, y =>
+        assert t == 2.0 && y == 5.0
+        zero_seen.push(t)
+    }?
+    assert !zero.exhausted && zero.steps == 0u64 && zero.nfev == 0u64
+    assert zero_seen.len() == 2u64
+}
+
+test "rk45_times rejects out-of-range or misordered times" {
+    let options: sim.Options = sim.Options.default()
+    let unsorted = try {
+        let _ = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 0.6, 0.4, 1.0], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert unsorted
+
+    let outside = try {
+        let _ = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 1.5], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 1u64,
+    }
+    assert outside
+
+    let backward_order = try {
+        let _ = sim.rk45_times(exp_field, 1.0, 1.0, 0.0, options, [1.0, 0.5, 0.8], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert backward_order
+}
+
+test "rk45_times leaves later times unsampled when the run exhausts" {
+    let options: sim.Options = sim.Options { dt0: 0.01, max_steps: 1u64, ..sim.Options.default() }
+    let seen: Vec<f64> = []
+    let report = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 0.005, 0.5, 1.0]) { t, _ =>
+        seen.push(t)
+    }?
+    assert report.exhausted
+    assert report.steps == 1u64
+    assert seen.len() == 2u64
+    assert seen[0] == 0.0 && seen[1] == 0.005
+}
+
+@budget(max_heap_allocs: 0)
+priv fn times_run_once() -> f64 {
+    let state = try {
+        let r = sim.rk45_times(exp_field, 0.0, 1.0, 1.0, sim.Options.default(), [0.0, 0.5, 1.0], { _, _ => () })?
+        r.state
+    } catch {
+        std.Malformed { .. } => 0.0,
+    }
+    state
+}
+
+test "rk45_times allocates nothing with a no-op sampler" {
+    assert times_run_once() > 0.0
+}
