@@ -1,5 +1,8 @@
 # sim
 
+[![CI](https://github.com/liulawrence2002/blood-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/liulawrence2002/blood-sim/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Continuous-time simulation for [Blood](https://blood-lang.org): fixed-step ODE integrators, an
 adaptive Dormand-Prince 5(4) solver with per-component error control, PI step-size control,
 FSAL reuse, quartic dense output, terminal and hybrid event callbacks, an accepted-step observer,
