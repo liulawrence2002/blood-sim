@@ -37,25 +37,30 @@ test "rk45_event stops at the terminal ground event of a projectile" {
     let report = sim.rk45_event(cannon_field, ground_event, 0.0, start, 100.0, options, event_options)
     assert report.found
     assert !report.exhausted
+    assert report.stop == sim.StopReason.Event
     assert near(report.t, 40.0, 1.0e-9)
     assert near(report.state.x, 0.0, 1.0e-9)
     assert near(report.state.y, -10.0, 1.0e-8)
     assert near(report.g, 0.0, 1.0e-9)
     assert report.steps > 0u64
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
 }
 
 test "event direction selects rising or falling crossings" {
     let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.05, ..sim.Options.default() }
     let any = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions.default())
     assert any.found
+    assert any.stop == sim.StopReason.Event
     assert near(any.t, std.f64.PI * 0.5, 1.0e-8)
 
     let falling = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
     assert falling.found
+    assert falling.stop == sim.StopReason.Event
     assert near(falling.t, std.f64.PI * 0.5, 1.0e-8)
 
     let rising = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() })
     assert rising.found
+    assert rising.stop == sim.StopReason.Event
     assert near(rising.t, 3.0 * std.f64.PI * 0.5, 1.0e-8)
 }
 
@@ -64,9 +69,11 @@ test "rk45_event without a crossing matches the final state" {
     let report = sim.rk45_event(exp_field, { _, y => y + 1.0 }, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
     assert !report.found
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.t == 1.0
     assert near(report.state, std.f64.E, 1.0e-9)
     assert report.g > 2.0
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
 }
 
 test "an event already zero at t0 does not fire immediately" {
@@ -94,7 +101,9 @@ test "a non-finite event function never fires and does not hang" {
     let report = sim.rk45_event(exp_field, nan_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
     assert !report.found
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.t == 1.0
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
 }
 
 test "a zero-length event run does not report a hit" {
@@ -102,8 +111,35 @@ test "a zero-length event run does not report a hit" {
     let report = sim.rk45_event(exp_field, { _, y => y - 1.0 }, 1.0, 1.0, 1.0, options, sim.EventOptions.default())
     assert !report.found
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.steps == 0u64
     assert report.t == 1.0
+    assert report.nfev == 0u64
+}
+
+test "rk45_event reports MaxSteps, NonFinite and event evaluations exactly" {
+    let options = sim.Options { max_steps: 2u64, ..sim.Options.default() }
+    let capped = sim.rk45_event(exp_field, { _, y => y + 1.0 }, 0.0, 1.0, 10.0, options, sim.EventOptions.default())
+    assert !capped.found && capped.exhausted
+    assert capped.stop == sim.StopReason.MaxSteps
+    assert capped.steps + capped.rejected == 2u64
+    assert capped.nfev == 2u64 + 6u64 * (capped.steps + capped.rejected)
+
+    let bad = sim.rk45_event(nan_field, { _, y => y + 1.0 }, 0.0, 1.0, 1.0, sim.Options.default(), sim.EventOptions.default())
+    assert !bad.found && bad.exhausted
+    assert bad.stop == sim.StopReason.NonFinite
+    assert bad.rejected == 1u64
+    assert bad.nfev == 7u64
+
+    let calls = std.sync.Atomic.new(0u64)
+    let relaxed = std.sync.Ordering.Relaxed
+    let hit = sim.rk45_event({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, { _, y => y - 1.2 }, 0.0, 1.0, 1.0, sim.Options.default(), sim.EventOptions.default())
+    assert hit.found && hit.stop == sim.StopReason.Event
+    assert calls.load(relaxed) == hit.nfev
+    assert hit.nfev == 2u64 + 6u64 * (hit.steps + hit.rejected)
 }
 
 @budget(max_heap_allocs: 0)

@@ -17,10 +17,16 @@ priv fn multiscale_field(t: f64, s: math.DVec2) -> math.DVec2 {
 }
 
 priv fn late_nan_field(t: f64, y: f64) -> f64 {
-    if t > 0.005 { std.f64.NAN } else { y }
+    if t > 0.5 { std.f64.NAN } else { y }
 }
 
 priv fn zero_field(t: f64, y: f64) -> f64 { 0.0 }
+
+priv fn pi_decay_field(t: f64, y: f64) -> f64 { -100.0 * y }
+
+priv fn pi_probe_nan_field(t: f64, y: f64) -> f64 {
+    if t > 0.0 { std.f64.NAN } else { y }
+}
 
 priv fn dopri_fixed(steps: u64) -> f64 {
     let dt = 1.0 / steps.to_f64()
@@ -35,6 +41,7 @@ test "rk45 step matches exp(0.1) and reports its error" {
     let options: sim.Options = sim.Options.default()
     assert options.rtol == 1.0e-6 && options.atol == 1.0e-9
     assert options.dt_max == 0.0 && options.dt0 == 0.0 && options.max_steps == 100_000u64
+    assert options.pi
     let s = sim.rk45_step(exp_field, 0.0, 1.0, 0.1, options)
     assert near(s.state, std.f64.exp(0.1), 1.0e-8)
     assert s.error < 1.0
@@ -52,9 +59,11 @@ test "rk45 driver integrates y' = y over [0, 1] to tolerance" {
     let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
     let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.t == 1.0
     assert report.steps > 1u64
     assert near(report.state, std.f64.E, 1.0e-9)
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
 }
 
 test "rk45 fixed-step state is fifth order" {
@@ -84,13 +93,17 @@ test "rk45 driver handles a zero interval and reports exhaustion" {
     assert same.steps == 0u64
     assert same.t == 1.0
     assert !same.exhausted
+    assert same.stop == sim.StopReason.ReachedEnd
+    assert same.nfev == 0u64
 
     let capped: sim.Options = sim.Options { max_steps: 2u64, ..sim.Options.default() }
     let stuck = sim.rk45(exp_field, 0.0, 1.0, 10.0, capped)
     assert stuck.exhausted
+    assert stuck.stop == sim.StopReason.MaxSteps
     assert stuck.t < 10.0
     assert stuck.steps + stuck.rejected == 2u64
     assert stuck.state > 1.0
+    assert stuck.nfev == 2u64 + 6u64 * (stuck.steps + stuck.rejected)
 }
 
 test "rk45 stops cleanly when the derivative is not finite" {
@@ -98,25 +111,40 @@ test "rk45 stops cleanly when the derivative is not finite" {
 
     let nan_run = sim.rk45(nan_field, 0.0, 1.0, 1.0, options)
     assert nan_run.exhausted
+    assert nan_run.stop == sim.StopReason.NonFinite
     assert nan_run.steps == 0u64
-    assert nan_run.rejected > 0u64
+    assert nan_run.rejected == 1u64
     assert nan_run.t == 0.0
     assert nan_run.state == 1.0
+    assert nan_run.nfev == 7u64
 
     let inf_run = sim.rk45(inf_field, 0.0, 1.0, 1.0, options)
     assert inf_run.exhausted
+    assert inf_run.stop == sim.StopReason.NonFinite
     assert inf_run.steps == 0u64
-    assert inf_run.rejected > 0u64
+    assert inf_run.rejected == 1u64
     assert inf_run.t == 0.0
     assert inf_run.state == 1.0
 
-    // A derivative that turns non-finite mid-run stalls at the last accepted state.
+    // A derivative that turns non-finite mid-run stops at the last accepted state.
     let late_run = sim.rk45(late_nan_field, 0.0, 1.0, 1.0, options)
     assert late_run.exhausted
+    assert late_run.stop == sim.StopReason.NonFinite
     assert late_run.steps > 0u64
     assert late_run.rejected > 0u64
-    assert late_run.t > 0.0 && late_run.t <= 0.005
+    assert late_run.t > 0.0 && late_run.t <= 0.5
     assert near(late_run.state, std.f64.exp(late_run.t), 1.0e-5)
+    assert late_run.nfev == 2u64 + 6u64 * (late_run.steps + late_run.rejected)
+
+    // A non-finite probe derivative falls back to the safe initial step and stops cleanly.
+    let probe_run = sim.rk45(pi_probe_nan_field, 0.0, 1.0, 1.0, options)
+    assert probe_run.exhausted
+    assert probe_run.stop == sim.StopReason.NonFinite
+    assert probe_run.steps == 0u64
+    assert probe_run.rejected == 1u64
+    assert probe_run.t == 0.0
+    assert probe_run.state == 1.0
+    assert probe_run.nfev == 8u64
 }
 
 test "rk45 dense output interpolates inside the step" {
@@ -153,39 +181,129 @@ test "rk45 uses dt0 for the first step and caps it by dt_max" {
     let one_step: sim.Options = sim.Options { dt0: 1.0e-6, max_steps: 1u64, ..sim.Options.default() }
     let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, one_step)
     assert report.exhausted
+    assert report.stop == sim.StopReason.MaxSteps
     assert report.steps == 1u64
     assert near(report.t, 1.0e-6, 1.0e-18)
     assert report.dt_next > 0.0
+    assert report.nfev == 7u64
 
     let capped: sim.Options = sim.Options { dt0: 1.0, dt_max: 0.01, max_steps: 1u64, ..sim.Options.default() }
     let capped_report = sim.rk45(exp_field, 0.0, 1.0, 1.0, capped)
     assert capped_report.exhausted
     assert near(capped_report.t, 0.01, 1.0e-15)
+    assert capped_report.nfev == 7u64
 }
 
-test "rk45 default first step is span / 100" {
-    let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, sim.Options { max_steps: 1u64, ..sim.Options.default() })
-    assert report.exhausted
-    assert report.steps == 1u64
-    assert near(report.t, 0.01, 1.0e-15)
+test "rk45 automatic first step uses the derivative scale and counts its probe" {
+    let one: sim.Options = sim.Options { max_steps: 1u64, ..sim.Options.default() }
+    let exp_run = sim.rk45(exp_field, 0.0, 1.0, 1.0, one)
+    assert exp_run.exhausted
+    assert exp_run.stop == sim.StopReason.MaxSteps
+    assert exp_run.steps == 1u64 && exp_run.rejected == 0u64
+    assert exp_run.t > 0.02 && exp_run.t < 1.0
+    assert near(exp_run.state, std.f64.exp(exp_run.t), 1.0e-8)
+    assert exp_run.nfev == 8u64
+
+    // A much steeper derivative rejects its automatic first step at the same tolerance.
+    let fast_run = sim.rk45(pi_decay_field, 0.0, 1.0, 1.0, one)
+    assert fast_run.steps + fast_run.rejected == 1u64
+    assert fast_run.rejected == 1u64
+    assert fast_run.nfev == 8u64
+
+    // dt_max caps the automatic first step.
+    let capped = sim.rk45(exp_field, 0.0, 1.0, 1.0, sim.Options { dt_max: 0.001, max_steps: 1u64, ..sim.Options.default() })
+    assert capped.steps == 1u64
+    assert near(capped.t, 0.001, 1.0e-15)
+
+    // An explicit dt0 keeps its meaning and does not probe.
+    let explicit = sim.rk45(exp_field, 0.0, 1.0, 1.0, sim.Options { dt0: 0.25, max_steps: 1u64, ..sim.Options.default() })
+    assert near(explicit.t, 0.25, 1.0e-15)
+    assert explicit.nfev == 7u64
+}
+
+test "rk45 automatic first step handles backward, narrow and stalled spans" {
+    // Backward automatic first step.
+    let back = sim.rk45(exp_field, 1.0, std.f64.E, 0.0, sim.Options { max_steps: 1u64, ..sim.Options.default() })
+    assert back.steps == 1u64
+    assert back.t < 1.0 && back.t > 0.0
+    assert near(back.state, std.f64.exp(back.t), 1.0e-8)
+    assert back.nfev == 8u64
+
+    // One-ulp forward and backward spans still advance in a single step.
+    let t_up = std.f64.from_bits(0x3FF0000000000001u64)
+    let up = sim.rk45(zero_field, 1.0, 5.0, t_up, sim.Options.default())
+    assert !up.exhausted && up.stop == sim.StopReason.ReachedEnd
+    assert up.steps == 1u64 && up.t == t_up && up.state == 5.0
+    assert up.nfev == 8u64
+    let down = sim.rk45(zero_field, t_up, 5.0, 1.0, sim.Options.default())
+    assert !down.exhausted && down.stop == sim.StopReason.ReachedEnd
+    assert down.steps == 1u64 && down.t == 1.0 && down.state == 5.0
+    assert down.nfev == 8u64
+
+    // A dt_max below the ulp of t0 can never advance the time: Stalled, no attempt.
+    let stalled = sim.rk45(exp_field, 1.0, 1.0, 2.0, sim.Options { dt_max: 1.0e-20, ..sim.Options.default() })
+    assert stalled.exhausted
+    assert stalled.stop == sim.StopReason.Stalled
+    assert stalled.steps == 0u64 && stalled.rejected == 0u64
+    assert stalled.t == 1.0 && stalled.state == 1.0
+    assert stalled.nfev == 1u64
 }
 
 test "rk45 retries after rejected steps and still converges" {
     let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.8, ..sim.Options.default() }
     let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.rejected > 0u64
     assert report.t == 1.0
     assert near(report.state, std.f64.E, 1.0e-8)
+    assert report.nfev == 1u64 + 6u64 * (report.steps + report.rejected)
+}
+
+test "rk45 PI and I controllers converge and PI reduces rejections" {
+    let base = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let i_run = sim.rk45(pi_decay_field, 0.0, 1.0, 1.0, sim.Options { pi: false, ..base })
+    let pi_run = sim.rk45(pi_decay_field, 0.0, 1.0, 1.0, sim.Options { pi: true, ..base })
+    assert !i_run.exhausted && !pi_run.exhausted
+    assert i_run.stop == sim.StopReason.ReachedEnd && pi_run.stop == sim.StopReason.ReachedEnd
+    assert i_run.rejected > 0u64
+    assert pi_run.rejected <= i_run.rejected
+    assert pi_run.nfev <= i_run.nfev
+    assert pi_run.rejected != i_run.rejected || pi_run.steps != i_run.steps || pi_run.dt_next != i_run.dt_next
+    assert near(i_run.state, pi_run.state, 1.0e-8)
+    assert near(pi_run.state, 0.0, 1.0e-6)
+
+    // Both controllers reach smooth solutions within tolerance and tally identically.
+    let exp_i = sim.rk45(exp_field, 0.0, 1.0, 1.0, sim.Options { pi: false, ..base })
+    let exp_pi = sim.rk45(exp_field, 0.0, 1.0, 1.0, base)
+    assert near(exp_i.state, std.f64.E, 1.0e-5)
+    assert near(exp_pi.state, std.f64.E, 1.0e-5)
+    assert exp_pi.rejected <= exp_i.rejected
+    assert exp_i.nfev == 2u64 + 6u64 * (exp_i.steps + exp_i.rejected)
+    assert exp_pi.nfev == 2u64 + 6u64 * (exp_pi.steps + exp_pi.rejected)
+
+    let start = math.DVec2.new(1.0, 0.0)
+    let osc_i = sim.rk45(oscillator_field, 0.0, start, 5.0, sim.Options { pi: false, ..base })
+    let osc_pi = sim.rk45(oscillator_field, 0.0, start, 5.0, base)
+    assert near(osc_i.state.x, std.f64.cos(5.0), 1.0e-4)
+    assert near(osc_pi.state.x, std.f64.cos(5.0), 1.0e-4)
+    assert osc_pi.rejected <= osc_i.rejected
+    // PI keeps working after a rejected first step.
+    let retry = sim.rk45(exp_field, 0.0, 1.0, 1.0, sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.8, ..sim.Options.default() })
+    assert retry.stop == sim.StopReason.ReachedEnd
+    assert retry.rejected > 0u64
+    assert near(retry.state, std.f64.E, 1.0e-8)
 }
 
 test "rk45 integrates backward and reports signed steps" {
     let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
     let report = sim.rk45(exp_field, 1.0, std.f64.E, 0.0, options)
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.t == 0.0
     assert report.dt_next < 0.0
     assert near(report.state, 1.0, 1.0e-9)
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
 
     let step = sim.rk45_step(exp_field, 1.0, std.f64.E, -0.05, options)
     assert near(step.state, std.f64.exp(0.95), 1.0e-8)
@@ -198,17 +316,21 @@ test "rk45 handles a huge finite span with a finite suggested step" {
     assert !report.exhausted
     assert report.t == 1.0e308
     assert report.state == 7.0
+    assert report.stop == sim.StopReason.ReachedEnd
     assert std.f64.is_finite(report.dt_next)
     assert report.dt_next > 0.0
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
 }
 
 test "rk45 makes progress on a subnormal span" {
     let t1 = std.f64.from_bits(1u64)
     let report = sim.rk45(zero_field, 0.0, 1.0, t1, sim.Options.default())
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.steps == 1u64
     assert report.t == t1
     assert report.state == 1.0
+    assert report.nfev == 8u64
 }
 
 test "rk45_each uses the same driver results as rk45" {
@@ -218,13 +340,106 @@ test "rk45_each uses the same driver results as rk45" {
     assert seen.steps == plain.steps
     assert seen.rejected == plain.rejected
     assert seen.state == plain.state
+    assert seen.stop == plain.stop
+    assert seen.nfev == plain.nfev
 }
 
 test "rk45 driver respects dt_max and tunes its step size" {
     let options: sim.Options = sim.Options { dt_max: 0.01, rtol: 1.0e-3, atol: 1.0e-6, ..sim.Options.default() }
     let report = sim.rk45({ t, _ => std.f64.cos(t) }, 0.0, 0.0, 1.0, options)
     assert !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
     assert report.steps >= 100u64
     assert near(report.state, std.f64.sin(1.0), 1.0e-3)
     assert report.dt_next <= 0.01
+    assert report.nfev == 2u64 + 6u64 * (report.steps + report.rejected)
+}
+
+test "adaptive drivers count exact derivative calls with a capturing counter" {
+    let calls = std.sync.Atomic.new(0u64)
+    let relaxed = std.sync.Ordering.Relaxed
+    let options = sim.Options.default()
+
+    // rk45_step: 7 calls (k1 plus the six remaining stages).
+    let _ = sim.rk45_step({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, 0.0, 1.0f64, 0.1, options)
+    assert calls.load(relaxed) == 7u64
+
+    // Zero span: no calls for rk45 or rk45_each; observer still fires once.
+    let before0 = calls.load(relaxed)
+    let zero = sim.rk45({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, 1.0, 2.0f64, 1.0, options)
+    assert calls.load(relaxed) == before0
+    assert zero.nfev == 0u64
+    let seen_zero: Vec<f64> = []
+    let zero_each = sim.rk45_each({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, 1.0, 2.0f64, 1.0, options) { t, _ =>
+        seen_zero.push(t)
+    }
+    assert calls.load(relaxed) == before0
+    assert zero_each.nfev == 0u64
+    assert seen_zero.len() == 1u64 && seen_zero[0] == 1.0
+
+    // Automatic first step: initial k0 + one heuristic probe + 6 per attempt.
+    let before1 = calls.load(relaxed)
+    let auto = sim.rk45({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, 0.0, 1.0f64, 1.0, options)
+    let observed1 = calls.load(relaxed) - before1
+    assert observed1 == auto.nfev
+    assert auto.nfev == 2u64 + 6u64 * (auto.steps + auto.rejected)
+
+    // Explicit dt0: no heuristic probe, so 1 + 6 per attempt (including rejections).
+    let before2 = calls.load(relaxed)
+    let explicit = sim.rk45({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, 0.0, 1.0f64, 1.0, sim.Options { dt0: 0.8, rtol: 1.0e-8, atol: 1.0e-10, ..options })
+    let observed2 = calls.load(relaxed) - before2
+    assert explicit.rejected > 0u64
+    assert observed2 == explicit.nfev
+    assert explicit.nfev == 1u64 + 6u64 * (explicit.steps + explicit.rejected)
+
+    // rk45_each uses the same evaluation count.
+    let before3 = calls.load(relaxed)
+    let each = sim.rk45_each({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, 0.0, 1.0f64, 1.0, options) { _, _ => () }
+    let observed3 = calls.load(relaxed) - before3
+    assert observed3 == each.nfev
+    assert each.nfev == 2u64 + 6u64 * (each.steps + each.rejected)
+
+    // rk45_event includes all attempts, including rejections.
+    let before4 = calls.load(relaxed)
+    let event = sim.rk45_event({ _, y =>
+        let _ = calls.fetch_add(1u64, relaxed)
+        y
+    }, { _, y => y + 100.0 }, 0.0, 1.0f64, 1.0, sim.Options { dt0: 0.8, rtol: 1.0e-8, atol: 1.0e-10, ..options }, sim.EventOptions.default())
+    let observed4 = calls.load(relaxed) - before4
+    assert event.rejected > 0u64
+    assert observed4 == event.nfev
+    assert event.nfev == 1u64 + 6u64 * (event.steps + event.rejected)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pi_adaptive_paths() -> f64 {
+    let options = sim.Options.default()
+    let auto = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    let backward = sim.rk45(exp_field, 1.0, std.f64.E, 0.0, sim.Options { pi: false, ..options })
+    let explicit = sim.rk45(pi_decay_field, 0.0, 1.0, 1.0, sim.Options { dt0: 0.01, ..options })
+    let each = sim.rk45_each(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 1.0, options) { _, _ => () }
+    auto.state + backward.state + explicit.state + each.state.x
+}
+
+test "PI controller and initial-step heuristic allocate nothing" {
+    let v = pi_adaptive_paths()
+    assert v != 0.0
 }

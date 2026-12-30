@@ -43,6 +43,9 @@ priv const SAFETY: f64 = 0.9
 priv const MIN_FACTOR: f64 = 0.2
 priv const MAX_FACTOR: f64 = 5.0
 priv const ERROR_EXPONENT: f64 = -0.2
+// PI damping: multiply the I factor by (err_prev / err)^PI_BETA (Hairer/Gustafsson).
+priv const PI_BETA: f64 = 0.04
+priv const INITIAL_HEURISTIC_EXPONENT: f64 = 1.0 / 6.0
 
 /// True for finite floats: NaN and both infinities compare false.
 priv fn finite(x: f64) -> bool { x >= std.f64.MIN && x <= std.f64.MAX }
@@ -87,12 +90,15 @@ pub struct Options {
     /// Largest step magnitude the driver may take; `0.0` means no cap beyond the interval
     /// itself. Must be finite and non-negative.
     pub dt_max: f64 = 0.0
-    /// Suggested first step magnitude; `0.0` picks `|t1 - t0| / 100`, or one step over the
-    /// interval when that underflows below the resolution of `t0`. Capped by `dt_max`.
-    /// Must be finite and non-negative.
+    /// Suggested first step magnitude; `0.0` picks an automatic Hairer-style initial-step
+    /// heuristic from the derivative at `(t0, y0)`, falling back to one whole interval when
+    /// the estimate cannot advance `t0`. Capped by `dt_max`. Must be finite and non-negative.
     pub dt0: f64 = 0.0
     /// Maximum number of attempted steps (accepted plus rejected) before the driver stops.
     pub max_steps: u64 = 100_000
+    /// Use the PI (proportional-integral) step-size controller, which damps step changes
+    /// using the previous accepted error, instead of the plain I-only controller.
+    pub pi: bool = true
 }
 
 /// Quartic dense-output interpolant over one Dormand-Prince step.
@@ -143,6 +149,38 @@ pub struct Step<S> {
 /// Whether the attempt is within tolerance.
 pub fn Step.accepted<S>(s: Step<S>) -> bool { s.error <= 1.0 }
 
+/// Why an adaptive driver stopped.
+@derive(Copy, Eq)
+pub enum StopReason {
+    /// The requested endpoint was reached.
+    ReachedEnd
+    /// A qualifying terminal event stopped the run (`rk45_event`).
+    Event
+    /// `max_steps` attempts (accepted plus rejected) were used up.
+    MaxSteps
+    /// The step became zero or could not advance the current time.
+    Stalled
+    /// A derivative evaluation or the resulting state produced a non-finite error.
+    NonFinite
+}
+
+// Step-size factor for one attempt. `err_prev` is the previous accepted scaled error, or
+// any non-positive value when there is no usable history (first step, after a rejection,
+// or I-only control).
+priv fn step_factor(error: f64, err_prev: f64, options: Options) -> f64 {
+    if error == 0.0 {
+        MAX_FACTOR
+    } else if error > 0.0 && std.f64.is_finite(error) {
+        let factor = std.f64.pow(error, ERROR_EXPONENT)
+        if options.pi && err_prev > 0.0 && std.f64.is_finite(err_prev) {
+            factor = factor * std.f64.pow(err_prev / error, PI_BETA)
+        }
+        std.f64.clamp(SAFETY * factor, MIN_FACTOR, MAX_FACTOR)
+    } else {
+        MIN_FACTOR
+    }
+}
+
 priv fn rk45_attempt<S: Space + Copy>(
     f: (f64, S) -> S,
     t: f64,
@@ -150,6 +188,7 @@ priv fn rk45_attempt<S: Space + Copy>(
     dt: f64,
     k1: S,
     options: Options,
+    err_prev: f64,
 ) -> Step<S> {
     let s2 = y.add(k1.scale(dt * A21))
     let k2 = f(t + dt * C2, s2)
@@ -183,13 +222,7 @@ priv fn rk45_attempt<S: Space + Copy>(
 
     let error = err.scaled_error(y, state, options.rtol, options.atol)
 
-    let factor = if error == 0.0 {
-        MAX_FACTOR
-    } else if error > 0.0 && std.f64.is_finite(error) {
-        std.f64.clamp(SAFETY * std.f64.pow(error, ERROR_EXPONENT), MIN_FACTOR, MAX_FACTOR)
-    } else {
-        MIN_FACTOR
-    }
+    let factor = step_factor(error, err_prev, options)
     let raw_next = dt * factor
     let dt_next = if finite(raw_next) {
         raw_next
@@ -223,28 +256,100 @@ pub fn rk45_step<S: Space + Copy>(
     requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
 {
     let k1 = f(t, y)
-    rk45_attempt(f, t, y, dt, k1, options)
+    rk45_attempt(f, t, y, dt, k1, options, 0.0)
 }
 
-/// The signed first step magnitude for a run from `t0` to `t1`.
-priv fn first_step(options: Options, t0: f64, t1: f64) -> f64 {
+@derive(Copy)
+priv struct FirstStep {
+    dt: f64
+    probes: u64
+}
+
+// Safe automatic fallback: span/100 when it advances t0, otherwise one whole-interval step.
+priv fn fallback_first_magnitude(t0: f64, sgn: f64, total: f64, cap: f64) -> f64 {
+    let auto_raw = total / 100.0
+    if auto_raw > 0.0 && t0 + sgn * auto_raw != t0 && auto_raw < total {
+        std.f64.min(auto_raw, cap)
+    } else {
+        cap
+    }
+}
+
+/// The signed first step for a run from `t0` to `t1`, plus any extra probe calls to `f`.
+///
+/// Explicit `dt0 > 0` is used as a capped magnitude with no probe. Otherwise a Hairer-style
+/// heuristic uses `f0 = f(t0, y0)` and one Euler probe `f1 = f(t0 + h0, y0 + h0 * f0)` (in
+/// the interval direction) to estimate a step from the initial scales and derivative change.
+/// Any non-finite or non-positive intermediate, a non-finite probe state or derivative, or a
+/// probe that cannot advance `t0` falls back to the safe automatic magnitude.
+priv fn first_step<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    y0: S,
+    t1: f64,
+    f0: S,
+    options: Options,
+) -> FirstStep {
     let span = t1 - t0
     let sgn = if span >= 0.0 { 1.0 } else { -1.0 }
     let total = std.f64.abs(span)
     let cap = if options.dt_max > 0.0 { std.f64.min(options.dt_max, total) } else { total }
-    let magnitude = if options.dt0 > 0.0 {
-        std.f64.min(options.dt0, cap)
-    } else {
-        let auto_raw = total / 100.0
-        // When span/100 is zero or below the ulp of t0, one whole-interval step is the
-        // smallest useful choice; otherwise the step could never make progress.
-        if auto_raw > 0.0 && t0 + sgn * auto_raw != t0 && auto_raw < total {
-            auto_raw
-        } else {
-            cap
-        }
+    if options.dt0 > 0.0 {
+        return FirstStep { dt: sgn * std.f64.min(options.dt0, cap), probes: 0u64 }
     }
-    sgn * magnitude
+    let fallback = fallback_first_magnitude(t0, sgn, total, cap)
+    let d0 = y0.scaled_error(y0, y0, options.rtol, options.atol)
+    let d1 = f0.scaled_error(y0, y0, options.rtol, options.atol)
+    if !finite(d0) || !finite(d1) || d0 < 0.0 || d1 < 0.0 {
+        return FirstStep { dt: sgn * fallback, probes: 0u64 }
+    }
+    let raw_h0 = if d0 < 1.0e-5 || d1 < 1.0e-5 {
+        1.0e-6
+    } else {
+        0.01 * d0 / d1
+    }
+    if !finite(raw_h0) || raw_h0 <= 0.0 {
+        return FirstStep { dt: sgn * fallback, probes: 0u64 }
+    }
+    let probe_mag = std.f64.min(raw_h0, cap)
+    if !finite(probe_mag) || probe_mag <= 0.0 {
+        return FirstStep { dt: sgn * fallback, probes: 0u64 }
+    }
+    if t0 + sgn * probe_mag == t0 {
+        if t0 + sgn * cap == t0 {
+            return FirstStep { dt: sgn * fallback, probes: 0u64 }
+        }
+        probe_mag = cap
+    }
+    let probe_dt = sgn * probe_mag
+    let y1 = y0.add(f0.scale(probe_dt))
+    let f1 = f(t0 + probe_dt, y1)
+    let d2_raw = f1.sub(f0).scaled_error(y0, y1, options.rtol, options.atol)
+    if !finite(d2_raw) {
+        return FirstStep { dt: sgn * fallback, probes: 1u64 }
+    }
+    let d2 = d2_raw / probe_mag
+    if !finite(d2) || d2 < 0.0 {
+        return FirstStep { dt: sgn * fallback, probes: 1u64 }
+    }
+    let raw_h1 = if d1 <= 1.0e-15 && d2 <= 1.0e-15 {
+        std.f64.max(1.0e-6, probe_mag * 1.0e-3)
+    } else {
+        let m = std.f64.max(d1, d2)
+        if !finite(m) || m <= 0.0 {
+            return FirstStep { dt: sgn * fallback, probes: 1u64 }
+        }
+        std.f64.pow(0.01 / m, INITIAL_HEURISTIC_EXPONENT)
+    }
+    if !finite(raw_h1) || raw_h1 <= 0.0 {
+        return FirstStep { dt: sgn * fallback, probes: 1u64 }
+    }
+    let magnitude = std.f64.min(std.f64.min(100.0 * probe_mag, raw_h1), cap)
+    if !finite(magnitude) || magnitude <= 0.0 {
+        return FirstStep { dt: sgn * fallback, probes: 1u64 }
+    }
+    let chosen = if t0 + sgn * magnitude != t0 { magnitude } else { cap }
+    FirstStep { dt: sgn * chosen, probes: 1u64 }
 }
 
 /// Caps a signed step suggestion by `dt_max` while keeping its direction.
@@ -269,60 +374,82 @@ pub struct Report<S> {
     pub rejected: u64
     /// Signed step size suggested for the next attempt.
     pub dt_next: f64
-    /// `true` if the run stopped before reaching `t1`: `max_steps` attempts were used, the
-    /// step shrank to no progress, or a non-finite derivative forced an endless shrink.
+    /// `true` if the run stopped before reaching `t1` (`MaxSteps`, `Stalled` or `NonFinite`).
     pub exhausted: bool
+    /// Why the run stopped.
+    pub stop: StopReason
+    /// Exact number of calls to `f` made by this run.
+    pub nfev: u64
 }
 
 /// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with adaptive
 /// Dormand-Prince 5(4).
 ///
-/// The first step magnitude is `options.dt0` when positive, otherwise `|t1 - t0| / 100`
-/// (falling back to the whole interval when that cannot advance `t0`), capped by
-/// `options.dt_max`. A step is accepted when its scaled error is at most `1.0`; accepted
-/// steps reuse the last derivative evaluation as the next first stage (FSAL), so after the
-/// initial evaluation each accepted step costs six new calls to `f`. Stops early with
-/// `exhausted = true` if `options.max_steps` attempts are used up or the step stalls.
-/// `t1 == t0` returns `y0` with zero steps and does not call `f`. For `t1 < t0` the driver
-/// steps backward with negative step sizes; `dt_next` in the report is signed accordingly.
+/// The first step magnitude is `options.dt0` when positive, otherwise a Hairer-style
+/// initial-step heuristic (one Euler probe, capped by `dt_max` and the interval) is used,
+/// with a safe fallback to one whole interval when the estimate cannot advance `t0`. A step
+/// is accepted when its scaled error is at most `1.0`; accepted steps reuse the last
+/// derivative evaluation as the next first stage (FSAL), so each attempt costs six new calls
+/// to `f` after the initial evaluation (plus one probe call for the automatic first step).
+/// `options.pi` selects the PI or I-only step-size controller; rejected attempts do not
+/// update the controller's error history. Stops early with `exhausted = true` if
+/// `options.max_steps` attempts are used up, the step stalls, or a derivative/state becomes
+/// non-finite (`report.stop` distinguishes them). `t1 == t0` returns `y0` with zero steps
+/// and does not call `f`. For `t1 < t0` the driver steps backward with negative step sizes;
+/// `dt_next` in the report is signed accordingly.
 ///
 /// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
 /// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0`
-/// (violations trap `requires_violation`). If `f` returns NaN or infinity, every attempt
-/// is rejected, the step shrinks to a stall and the run returns `exhausted = true` without
-/// hanging (at the last accepted state if `f` went non-finite mid-run).
+/// (violations trap `requires_violation`). If `f` returns NaN or infinity, the run stops
+/// immediately with `stop = NonFinite` and `exhausted = true` without hanging (at the last
+/// accepted state if `f` went non-finite mid-run).
 pub fn rk45<S: Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
     requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
 {
     let span = t1 - t0
     if span == 0.0 {
-        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
     }
     let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
     let k0 = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
 
-    loop (t: f64 = t0, y: S = y0, dt: f64 = first_step(options, t0, t1), steps: u64 = 0, rejected: u64 = 0, k1: S = k0) {
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
         let left = (t1 - t) * sgn
         if left <= 0.0 {
-            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
-            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
         let remaining = t1 - t
         let last = std.f64.abs(dt) >= left
         let h = if last { remaining } else { dt }
         if h == 0.0 || (!last && t + h == t) {
-            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
         }
-        let attempt = rk45_attempt(f, t, y, h, k1, options)
+        let attempt = rk45_attempt(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 6u64
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
         if attempt.error <= 1.0 {
             let next_dt = cap_step(attempt.dt_next, options, sgn)
             if last {
-                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
             }
-            continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7)
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, attempt.error, used)
         }
-        continue(t, y, attempt.dt_next, steps, rejected + 1, k1)
+        continue(t, y, attempt.dt_next, steps, rejected + 1, k1, 0.0, used)
     }
 }
