@@ -15,20 +15,20 @@
 | 0.8.0 | DOP853 driver observability: `rk853_each` accepted-step observer and `rk853_times` requested-time sampler (degree-7 dense output, dense-stage `nfev` accounting) |
 | 0.9.0 | Terminal events on DOP853 dense output: `locate_event853`, `rk853_event` with shared direction/options/report and dense-stage `nfev` accounting |
 | 0.10.0 | Backward event and hybrid runs (`rk45_event`, `rk45_hybrid`, backward `locate_event`/`locate_event853`) with time-based `Direction` and signed reset steps |
+| 0.11.0 | `rk45_segments`: per-step quartic `Dense<S>` callbacks for buffering/plotting, contiguous forward/backward segments, zero-allocation |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Dense segments / buffered output.** `rk45_times` samples at requested times through a
-   callback; a `rk45_segments`-style API handing out `(t, dt, Dense<S>)` would let callers build
-   a reusable interpolant or plot buffer.
-2. **Hybrid robustness.** Multiple event functions, a configurable root-at-start probe or
+1. **Hybrid robustness.** Multiple event functions, a configurable root-at-start probe or
    adaptive probe for short arcs (Zeno guard), and documented state-reset accuracy limits.
-3. **Hybrid callbacks for DOP853.** Continue/Stop/Reset state resets on `Dense853` events.
-4. **Backward events on DOP853.** Extend `rk853_event` to `t1 < t0` with the time-based
+2. **Hybrid callbacks for DOP853.** Continue/Stop/Reset state resets on `Dense853` events.
+3. **Backward events on DOP853.** Extend `rk853_event` to `t1 < t0` with the time-based
    `Direction` contract now used by the DOPRI5 helpers.
+4. **DOP853 dense segments.** A `rk853_segments` analogue that builds the degree-7 interpolant
+   per accepted segment and accounts for its three extra field evaluations in `nfev`.
 5. **Stiff follow-ups.** `Implicit` impls for `f32`/`Vec2`/`Vec3`, precision-aware inner
    tolerance and preconditioning, user-supplied Jacobian/JVP, ROS23 dense output/events, and
    higher-order stiff methods (Radau/Rodas) later.

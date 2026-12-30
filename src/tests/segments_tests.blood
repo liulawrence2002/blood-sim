@@ -1,0 +1,109 @@
+/// Hermetic tests for dense-output segments (`rk45_segments`).
+namespace sim.tests
+
+test "rk45_segments emits contiguous forward segments whose dense output matches exp" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let starts: Vec<f64> = []
+    let widths: Vec<f64> = []
+    let segments: Vec<sim.Dense<f64>> = []
+    let report = sim.rk45_segments(exp_field, 0.0, 1.0, 1.0, options) { t, h, dense =>
+        starts.push(t)
+        widths.push(h)
+        segments.push(dense)
+    }
+    assert !report.exhausted && report.stop == sim.StopReason.ReachedEnd
+    assert segments.len() == report.steps
+    assert starts.len() == report.steps && widths.len() == report.steps
+    assert starts[0] == 0.0
+    assert starts[starts.len() - 1u64] + widths[widths.len() - 1u64] == 1.0
+    for i in 0..segments.len() {
+        assert widths[i] > 0.0
+        if i > 0u64 {
+            assert near(starts[i], starts[i - 1u64] + widths[i - 1u64], 1.0e-15)
+        }
+        let t = starts[i]
+        let h = widths[i]
+        assert near(segments[i].eval(0.0), std.f64.exp(t), 1.0e-8)
+        assert near(segments[i].eval(0.5), std.f64.exp(t + 0.5 * h), 1.0e-6)
+        assert near(segments[i].eval(1.0), std.f64.exp(t + h), 1.0e-8)
+        assert near(segments[i].eval(0.25), std.f64.exp(t + 0.25 * h), 1.0e-6)
+    }
+    let plain = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    assert report.state == plain.state && report.steps == plain.steps
+    assert report.rejected == plain.rejected && report.nfev == plain.nfev
+}
+
+test "rk45_segments emits backward segments with negative widths" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let starts: Vec<f64> = []
+    let widths: Vec<f64> = []
+    let segments: Vec<sim.Dense<f64>> = []
+    let report = sim.rk45_segments(exp_field, 1.0, std.f64.E, 0.0, options) { t, h, dense =>
+        starts.push(t)
+        widths.push(h)
+        segments.push(dense)
+    }
+    assert !report.exhausted && report.t == 0.0
+    assert near(report.state, 1.0, 1.0e-9)
+    assert segments.len() == report.steps && report.steps > 1u64
+    assert starts[0] == 1.0
+    for i in 0..segments.len() {
+        assert widths[i] < 0.0
+        if i > 0u64 {
+            assert near(starts[i], starts[i - 1u64] + widths[i - 1u64], 1.0e-15)
+        }
+        let t = starts[i]
+        let h = widths[i]
+        assert near(segments[i].eval(0.0), std.f64.exp(t), 1.0e-8)
+        assert near(segments[i].eval(0.5), std.f64.exp(t + 0.5 * h), 1.0e-6)
+        assert near(segments[i].eval(1.0), std.f64.exp(t + h), 1.0e-8)
+    }
+    assert near(starts[starts.len() - 1u64] + widths[widths.len() - 1u64], 0.0, 1.0e-15)
+}
+
+test "rk45_segments handles zero span and early exhaustion" {
+    let options: sim.Options = sim.Options.default()
+    let calls: u64 = 0
+    let zero: sim.Report<f64> = sim.rk45_segments(exp_field, 2.0, 5.0, 2.0, options) { _, _, _ =>
+        calls += 1u64
+    }
+    assert calls == 0u64 && zero.steps == 0u64 && zero.nfev == 0u64
+    assert zero.state == 5.0 && zero.stop == sim.StopReason.ReachedEnd && !zero.exhausted
+
+    let capped: sim.Options = sim.Options { dt0: 0.01, max_steps: 1u64, ..options }
+    let starts: Vec<f64> = []
+    let widths: Vec<f64> = []
+    let stopped = sim.rk45_segments(exp_field, 0.0, 1.0, 1.0, capped) { t, h, _ =>
+        starts.push(t)
+        widths.push(h)
+    }
+    assert stopped.exhausted && stopped.stop == sim.StopReason.MaxSteps
+    assert stopped.steps == 1u64
+    assert starts.len() == 1u64 && starts[0] == 0.0
+    assert near(widths[0], 0.01, 1.0e-15)
+}
+
+test "rk45_segments exposes vector-state segments" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let start = math.DVec2.new(1.0, 0.0)
+    let mid_state: Vec<math.DVec2> = []
+    let report = sim.rk45_segments(oscillator_field, 0.0, start, 2.0, options) { _t, _h, dense =>
+        mid_state.push(dense.eval(0.5))
+    }
+    assert !report.exhausted
+    assert mid_state.len() == report.steps
+    for i in 0..mid_state.len() {
+        let p = mid_state[i]
+        assert near(p.x * p.x + p.y * p.y, 1.0, 1.0e-5)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn segments_run_once() -> f64 {
+    let r = sim.rk45_segments(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 1.0, sim.Options.default()) { _, _, _ => () }
+    r.state.x
+}
+
+test "rk45_segments allocates nothing with a no-op callback" {
+    assert segments_run_once() > 0.5
+}

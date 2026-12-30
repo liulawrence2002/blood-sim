@@ -19,6 +19,7 @@ src/                   library modules, all in namespace sim
   hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
+  segments.blood         rk45_segments per-step Dense<S> callbacks for buffering/plotting
   mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Hermite interpolation
   nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
   bench.blood            bench_* entry points for blood bench
@@ -152,6 +153,17 @@ three dense-only stages, so when an accepted step covers an interior requested t
 `dop853_dense` (three extra field evaluations) and adds 3 to `nfev`; endpoint-only times use the
 accepted state without extra calls. The dense interpolant is degree 7 (`O(dt^8)`). Validation,
 duplicates, zero span, exhaustion and backward direction follow `rk45_times`.
+
+## Dense segments (`segments.blood`)
+
+`rk45_segments(f, t0, y0, t1, options, on_segment)` runs the same loop as `rk45_each` and
+calls `on_segment(t, h, attempt.dense)` after every accepted step, before advancing. `t` is the
+signed step start and `h` the signed step width actually used (remaining interval on the last
+step, negative for backward runs). The callback receives the existing quartic `Dense<S>` by
+value; the driver keeps no ownership of segments and does not allocate. Rejected attempts and
+zero-span runs emit no segments; the emitted sequence is contiguous (`segment_{i+1}.t ==
+segment_i.t + segment_i.h`) and ends at `t1`, or at the point of an early stop when
+`report.exhausted`. `steps`, `rejected`, `nfev`, `stop` and `state` match `rk45_each`.
 
 ## N-body helpers (`nbody.blood`)
 

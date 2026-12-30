@@ -28,8 +28,9 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 
 - `src/` holds the library modules (namespace `sim`). `src/tests/` holds the hermetic tests in
   `namespace sim.tests`. `src/bench.blood` holds the `bench_*` functions discovered by
-  `blood bench`; `src/times.blood`, `src/nbody.blood` and `src/stiff.blood` build on the shared
-  helpers without changing them. Stiff method notes and limits live in `docs/STIFF.md`.
+  `blood bench`; `src/times.blood`, `src/segments.blood`, `src/nbody.blood` and
+  `src/stiff.blood` build on the shared helpers without changing them. Stiff method notes and
+  limits live in `docs/STIFF.md`.
 - `adaptive.blood` owns `Options`, `Report`, `StopReason`, `step_factor`, `first_step`,
   `cap_step`, `rk45_attempt` and the DOPRI5 driver. `observe.blood`, `times.blood`,
   `events.blood` (DOPRI5 and DOP853 event helpers), `hybrid.blood`, `stiff.blood` and

@@ -3,6 +3,19 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.11.0 - 2026-12-30
+
+### Added
+
+- `rk45_segments(f, t0, y0, t1, options, on_segment)`: emits `(t, dt, Dense<S>)` for every
+  accepted DOPRI5 step, forward or backward. Consecutive segments are contiguous, the last ends
+  at `t1`, rejected attempts and zero-span runs emit nothing, exhaustion leaves the last segment
+  ending at `report.t`, the integration matches `rk45_each` (`steps`, `rejected`, `nfev`, `stop`,
+  `state`), and a no-op callback allocates nothing.
+- 5 new tests in `src/tests/segments_tests.blood` (138 total) covering forward/backward
+  contiguity, dense accuracy inside each segment, zero span, early exhaustion, vector states
+  and zero-allocation budgets.
+
 ## 0.10.0 - 2026-12-30
 
 ### Added
