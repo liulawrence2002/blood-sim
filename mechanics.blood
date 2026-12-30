@@ -1,4 +1,4 @@
-/// Second-order particle mechanics: symplectic steppers for `x'' = a(t, x)`.
+/// Second-order particle mechanics: symplectic steppers for `x'' = a(t, x)` and interpolation.
 namespace sim
 
 /// A point mass in a state space `S` (for example `f64`, `math.DVec2` or `math.DVec3`).
@@ -38,6 +38,11 @@ impl<S: Space + Copy> Space for Particle<S> {
     fn norm(a: Particle<S>) -> f64 {
         std.f64.hypot(a.pos.norm(), a.vel.norm())
     }
+    fn scaled_error(err: Particle<S>, y: Particle<S>, y_next: Particle<S>, rtol: f64, atol: f64) -> f64 {
+        let pe = err.pos.scaled_error(y.pos, y_next.pos, rtol, atol)
+        let ve = err.vel.scaled_error(y.vel, y_next.vel, rtol, atol)
+        std.f64.max(pe, ve)
+    }
 }
 
 /// One semi-implicit (symplectic) Euler step under acceleration `a(t, x)`.
@@ -65,6 +70,44 @@ pub fn velocity_verlet_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Partic
     Particle { pos, vel }
 }
 
+/// One fourth-order Yoshida composition step under a position-dependent acceleration `a(t, x)`.
+///
+/// Composes three velocity-Verlet substeps with the Forest-Ruth / Yoshida weights
+/// `w1 = 1 / (2 - cbrt(2))` and `w0 = 1 - 2 * w1` (the middle substep runs backward in time).
+/// Symplectic, time-reversible and fourth order, with four acceleration evaluations per step
+/// (shared endpoint accelerations are reused). Energy stays on a much smaller envelope than
+/// with `velocity_verlet_step` at the same `dt`. As with Verlet, `a` must not depend on velocity.
+pub fn yoshida4_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Particle<S>, dt: f64) -> Particle<S> {
+    let w1 = 1.0 / (2.0 - std.f64.cbrt(2.0))
+    let w0 = 1.0 - 2.0 * w1
+    let h1 = w1 * dt
+    let h0 = w0 * dt
+    let tt = t
+    let pos = p.pos.clone()
+    let vel = p.vel.clone()
+    let acc = a(tt, pos)
+
+    vel = vel.add(acc.scale(0.5 * h1))
+    pos = pos.add(vel.scale(h1))
+    tt += h1
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * h1))
+
+    vel = vel.add(acc.scale(0.5 * h0))
+    pos = pos.add(vel.scale(h0))
+    tt += h0
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * h0))
+
+    vel = vel.add(acc.scale(0.5 * h1))
+    pos = pos.add(vel.scale(h1))
+    tt += h1
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * h1))
+
+    Particle { pos, vel }
+}
+
 /// The time derivative of a particle under acceleration `acc`: `(p.vel, acc)`.
 ///
 /// Call it inside the field passed to `rk4_step` (or any other `sim` integrator) to include
@@ -73,6 +116,39 @@ pub fn velocity_verlet_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Partic
 /// then `rk4_step(drag, t, p, dt)`.
 pub fn Particle.derivative<S: Space + Copy>(p: Particle<S>, acc: S) -> Particle<S> {
     Particle { pos: p.vel, vel: acc }
+}
+
+/// Cubic Hermite interpolant between consecutive states `p0` (at `t0`) and `p1` (at `t0 + dt`),
+/// evaluated at `u` in `[0, 1]` (`u = 0` gives `p0`, `u = 1` gives `p1`).
+///
+/// Uses position and velocity at both ends, so it is exact for constant acceleration and
+/// fourth-order accurate for smooth motion. `dt` must be nonzero; values of `u` outside
+/// `[0, 1]` extrapolate.
+pub fn Particle.hermite<S: Space + Copy>(p0: Particle<S>, p1: Particle<S>, dt: f64, u: f64) -> Particle<S>
+    requires dt != 0.0
+{
+    let u2 = u * u
+    let u3 = u2 * u
+    let h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+    let h10 = u3 - 2.0 * u2 + u
+    let h01 = -2.0 * u3 + 3.0 * u2
+    let h11 = u3 - u2
+    let pos = p0.pos
+        .scale(h00)
+        .add(p0.vel.scale(dt * h10))
+        .add(p1.pos.scale(h01))
+        .add(p1.vel.scale(dt * h11))
+
+    let d00 = 6.0 * u2 - 6.0 * u
+    let d10 = 3.0 * u2 - 4.0 * u + 1.0
+    let d01 = -6.0 * u2 + 6.0 * u
+    let d11 = 3.0 * u2 - 2.0 * u
+    let dpos = p0.pos
+        .scale(d00)
+        .add(p0.vel.scale(dt * d10))
+        .add(p1.pos.scale(d01))
+        .add(p1.vel.scale(dt * d11))
+    Particle { pos, vel: dpos.scale(1.0 / dt) }
 }
 
 /// Kinetic energy `m * v^2 / 2` of a particle of mass `mass`.

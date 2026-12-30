@@ -103,3 +103,48 @@ test "f32, DVec2, Vec2 and Vec3 implement Space" {
     assert two.sub(3.0) == 2.0
     assert two.scale(2.0) == 10.0
 }
+
+test "scaled_error weights each component and field on its own scale" {
+    let e: f64 = 0.5
+    assert near(e.scaled_error(0.0, 0.0, 1.0, 0.25), 2.0, 1.0e-12)
+    let neg: f64 = -0.5
+    assert near(neg.scaled_error(0.0, 0.0, 1.0, 0.25), 2.0, 1.0e-12)
+
+    // Huge first component, small second component: the global norm hides a large relative
+    // error in the second component; per-component scaling reports it.
+    let err = math.DVec2.new(0.0, 1.0e-4)
+    let y = math.DVec2.new(1.0e9, 0.0)
+    let scaled = err.scaled_error(y, y, 1.0e-3, 1.0e-9)
+    assert scaled > 1.0e4
+    let global = err.length() / (1.0e-9 + 1.0e-3 * y.length())
+    assert global < 1.0e-6
+
+    let v2e = math.Vec2.new(0.0, 1.0e-2)
+    let v2y = math.Vec2.new(100.0, 0.0)
+    assert v2e.scaled_error(v2y, v2y, 1.0e-2, 1.0e-6) > 100.0
+
+    let p_err: sim.Particle<math.DVec2> = sim.Particle.new(math.DVec2.ZERO, err)
+    let p_y: sim.Particle<math.DVec2> = sim.Particle.new(y, math.DVec2.ZERO)
+    assert p_err.scaled_error(p_y, p_y, 1.0e-3, 1.0e-9) > 1.0e4
+
+    let s_err: f32 = 0.25f32
+    assert near(s_err.scaled_error(0.0f32, 0.0f32, 1.0, 0.5), 0.5, 1.0e-12)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn step_once_fixed() -> f64 {
+    let p: sim.Particle<f64> = sim.Particle.at(1.0)
+    let a = sim.rk4_step(harmonic_field, 0.0, p, 0.01)
+    let b = sim.velocity_verlet_step(harmonic_accel, 0.0, p, 0.01)
+    let c = sim.yoshida4_step(harmonic_accel, 0.0, p, 0.01)
+    let d = sim.symplectic_euler_step(harmonic_accel, 0.0, p, 0.01)
+    let h = p.hermite(a, 0.01, 0.5)
+    let step = sim.rk45_step(exp_field, 0.0, 1.0, 0.1, sim.Options.default())
+    let e = step.dense.eval(0.5)
+    a.pos + h.pos + b.pos + c.pos + d.pos + e
+}
+
+test "fixed, adaptive and interpolating steps allocate nothing" {
+    let v = step_once_fixed()
+    assert v != 0.0
+}

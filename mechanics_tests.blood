@@ -17,6 +17,15 @@ priv fn gravity_2d(t: f64, x: math.DVec2) -> math.DVec2 {
     x.scale(-1.0 / (r * r * r))
 }
 
+priv fn oscillator_error_yoshida(steps: u64, t_end: f64) -> f64 {
+    let dt = t_end / steps.to_f64()
+    let p = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
+        if i == steps { break p }
+        continue(i + 1u64, sim.yoshida4_step(harmonic_accel, i.to_f64() * dt, p, dt))
+    }
+    std.f64.abs(p.pos - std.f64.cos(t_end))
+}
+
 test "particle is a space and derivative feeds rk4" {
     let z: sim.Particle<f64> = sim.Space.zero()
     assert z.pos == 0.0 && z.vel == 0.0
@@ -107,6 +116,76 @@ test "velocity verlet keeps a circular orbit on its energy shell" {
     assert q.vel.distance(start.vel) < 1.0e-3
     let energy = 0.5 * q.vel.dot(q.vel) - 1.0 / q.pos.length()
     assert near(energy, -0.5, 1.0e-4)
+}
+
+test "yoshida4 is fourth order on the harmonic oscillator" {
+    let coarse = oscillator_error_yoshida(50u64, 2.0)
+    let fine = oscillator_error_yoshida(100u64, 2.0)
+    let ratio = coarse / fine
+    assert ratio > 13.0 && ratio < 19.0
+}
+
+test "yoshida4 conserves oscillator energy better than verlet" {
+    let steps = 500u64
+    let dt = 0.1
+    let pv = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
+        if i == steps { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(harmonic_accel, i.to_f64() * dt, p, dt))
+    }
+    let py = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
+        if i == steps { break p }
+        continue(i + 1u64, sim.yoshida4_step(harmonic_accel, i.to_f64() * dt, p, dt))
+    }
+    let e0 = 0.5
+    let ev = std.f64.abs(0.5 * (pv.pos * pv.pos + pv.vel * pv.vel) - e0)
+    let ey = std.f64.abs(0.5 * (py.pos * py.pos + py.vel * py.vel) - e0)
+    assert ev > 1.0e-6
+    assert ey < ev / 10.0
+}
+
+test "yoshida4 is time-reversible" {
+    let p0: sim.Particle<f64> = sim.Particle.new(1.0, 0.3)
+    let dt = 0.05
+    let forward = loop (i: u64 = 0, p: sim.Particle<f64> = p0) {
+        if i == 100u64 { break p }
+        continue(i + 1u64, sim.yoshida4_step(harmonic_accel, i.to_f64() * dt, p, dt))
+    }
+    let back = loop (i: u64 = 0, p: sim.Particle<f64> = forward) {
+        if i == 100u64 { break p }
+        continue(i + 1u64, sim.yoshida4_step(harmonic_accel, (100.0 - i.to_f64()) * dt, p, -dt))
+    }
+    assert near(back.pos, p0.pos, 1.0e-12)
+    assert near(back.vel, p0.vel, 1.0e-12)
+}
+
+test "particle hermite interpolation is exact for polynomial motion" {
+    // Constant acceleration a = -10 from x0 = 2, v0 = 3 over h = 0.25.
+    let h = 0.25
+    let a = -10.0
+    let p0: sim.Particle<f64> = sim.Particle.new(2.0, 3.0)
+    let p1: sim.Particle<f64> = sim.Particle.new(2.0 + 3.0 * h + 0.5 * a * h * h, 3.0 + a * h)
+    for i in 0..=8u64 {
+        let u = i.to_f64() / 8.0
+        let p = p0.hermite(p1, h, u)
+        let t = u * h
+        assert near(p.pos, 2.0 + 3.0 * t + 0.5 * a * t * t, 1.0e-12)
+        assert near(p.vel, 3.0 + a * t, 1.0e-12)
+    }
+    assert near(p0.hermite(p1, h, 0.0).pos, p0.pos, 1.0e-15)
+    assert near(p0.hermite(p1, h, 1.0).vel, p1.vel, 1.0e-15)
+}
+
+test "particle hermite interpolates a 3D oscillator smoothly" {
+    let h = 0.1
+    let p0 = sim.Particle.new(math.DVec3.new(1.0, 0.0, 0.0), math.DVec3.new(0.0, 1.0, 0.0))
+    let p1 = sim.Particle.new(
+        math.DVec3.new(std.f64.cos(h), std.f64.sin(h), 0.0),
+        math.DVec3.new(-std.f64.sin(h), std.f64.cos(h), 0.0),
+    )
+    let mid = p0.hermite(p1, h, 0.5)
+    let t = 0.5 * h
+    assert mid.pos.distance(math.DVec3.new(std.f64.cos(t), std.f64.sin(t), 0.0)) < 1.0e-5
+    assert mid.vel.distance(math.DVec3.new(-std.f64.sin(t), std.f64.cos(t), 0.0)) < 1.0e-4
 }
 
 test "rk4 advances a particle with velocity-dependent drag" {

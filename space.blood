@@ -15,8 +15,31 @@ pub trait Space {
     fn sub(a: Self, b: Self) -> Self
     /// Scalar multiple `a * s`.
     fn scale(a: Self, s: f64) -> Self
-    /// Error measure used by adaptive steppers (Euclidean norm for vectors).
+    /// Euclidean norm of `a`.
     fn norm(a: Self) -> f64
+    /// Normalized local-error measure used by adaptive steppers.
+    ///
+    /// Each component of `err` is divided by its own tolerance
+    /// `atol + rtol * max(|y|, |y_next|)` and the scaled components are combined (RMS for
+    /// vectors, `max` of the position and velocity measures for `Particle`). A value of `1.0`
+    /// means the error is exactly at tolerance.
+    fn scaled_error(err: Self, y: Self, y_next: Self, rtol: f64, atol: f64) -> f64
+}
+
+/// One component's error relative to its own tolerance.
+priv fn component_error(err: f64, y: f64, y_next: f64, rtol: f64, atol: f64) -> f64 {
+    let scale = atol + rtol * std.f64.max(std.f64.abs(y), std.f64.abs(y_next))
+    std.f64.abs(err) / scale
+}
+
+/// Root-mean-square of a 2-component scaled error vector.
+priv fn rms2(a: f64, b: f64) -> f64 {
+    std.f64.hypot(a, b) / std.f64.sqrt(2.0)
+}
+
+/// Root-mean-square of a 3-component scaled error vector.
+priv fn rms3(a: f64, b: f64, c: f64) -> f64 {
+    std.f64.hypot(std.f64.hypot(a, b), c) / std.f64.sqrt(3.0)
 }
 
 impl Space for f64 {
@@ -25,6 +48,9 @@ impl Space for f64 {
     fn sub(a: f64, b: f64) -> f64 { a - b }
     fn scale(a: f64, s: f64) -> f64 { a * s }
     fn norm(a: f64) -> f64 { std.f64.abs(a) }
+    fn scaled_error(err: f64, y: f64, y_next: f64, rtol: f64, atol: f64) -> f64 {
+        component_error(err, y, y_next, rtol, atol)
+    }
 }
 
 impl Space for f32 {
@@ -33,6 +59,9 @@ impl Space for f32 {
     fn sub(a: f32, b: f32) -> f32 { a - b }
     fn scale(a: f32, s: f64) -> f32 { a * s.to_f32() }
     fn norm(a: f32) -> f64 { std.f32.abs(a).to_f64() }
+    fn scaled_error(err: f32, y: f32, y_next: f32, rtol: f64, atol: f64) -> f64 {
+        component_error(err.to_f64(), y.to_f64(), y_next.to_f64(), rtol, atol)
+    }
 }
 
 impl Space for math.DVec2 {
@@ -41,6 +70,11 @@ impl Space for math.DVec2 {
     fn sub(a: math.DVec2, b: math.DVec2) -> math.DVec2 { a.sub(b) }
     fn scale(a: math.DVec2, s: f64) -> math.DVec2 { a.scale(s) }
     fn norm(a: math.DVec2) -> f64 { a.length() }
+    fn scaled_error(err: math.DVec2, y: math.DVec2, y_next: math.DVec2, rtol: f64, atol: f64) -> f64 {
+        let ex = component_error(err.x, y.x, y_next.x, rtol, atol)
+        let ey = component_error(err.y, y.y, y_next.y, rtol, atol)
+        rms2(ex, ey)
+    }
 }
 
 impl Space for math.DVec3 {
@@ -49,6 +83,12 @@ impl Space for math.DVec3 {
     fn sub(a: math.DVec3, b: math.DVec3) -> math.DVec3 { a.sub(b) }
     fn scale(a: math.DVec3, s: f64) -> math.DVec3 { a.scale(s) }
     fn norm(a: math.DVec3) -> f64 { a.length() }
+    fn scaled_error(err: math.DVec3, y: math.DVec3, y_next: math.DVec3, rtol: f64, atol: f64) -> f64 {
+        let ex = component_error(err.x, y.x, y_next.x, rtol, atol)
+        let ey = component_error(err.y, y.y, y_next.y, rtol, atol)
+        let ez = component_error(err.z, y.z, y_next.z, rtol, atol)
+        rms3(ex, ey, ez)
+    }
 }
 
 impl Space for math.Vec2 {
@@ -57,6 +97,11 @@ impl Space for math.Vec2 {
     fn sub(a: math.Vec2, b: math.Vec2) -> math.Vec2 { a.sub(b) }
     fn scale(a: math.Vec2, s: f64) -> math.Vec2 { a.scale(s.to_f32()) }
     fn norm(a: math.Vec2) -> f64 { a.length().to_f64() }
+    fn scaled_error(err: math.Vec2, y: math.Vec2, y_next: math.Vec2, rtol: f64, atol: f64) -> f64 {
+        let ex = component_error(err.x.to_f64(), y.x.to_f64(), y_next.x.to_f64(), rtol, atol)
+        let ey = component_error(err.y.to_f64(), y.y.to_f64(), y_next.y.to_f64(), rtol, atol)
+        rms2(ex, ey)
+    }
 }
 
 impl Space for math.Vec3 {
@@ -65,4 +110,10 @@ impl Space for math.Vec3 {
     fn sub(a: math.Vec3, b: math.Vec3) -> math.Vec3 { a.sub(b) }
     fn scale(a: math.Vec3, s: f64) -> math.Vec3 { a.scale(s.to_f32()) }
     fn norm(a: math.Vec3) -> f64 { a.length().to_f64() }
+    fn scaled_error(err: math.Vec3, y: math.Vec3, y_next: math.Vec3, rtol: f64, atol: f64) -> f64 {
+        let ex = component_error(err.x.to_f64(), y.x.to_f64(), y_next.x.to_f64(), rtol, atol)
+        let ey = component_error(err.y.to_f64(), y.y.to_f64(), y_next.y.to_f64(), rtol, atol)
+        let ez = component_error(err.z.to_f64(), y.z.to_f64(), y_next.z.to_f64(), rtol, atol)
+        rms3(ex, ey, ez)
+    }
 }

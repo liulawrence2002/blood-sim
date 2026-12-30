@@ -2,7 +2,7 @@
 /// Pure Blood, zero capabilities, zero FFI. Tests live in sibling `*_tests.blood` files.
 Package {
     name: "sim"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "."
     caps: []
     deps: [
