@@ -3,6 +3,21 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.8.0 - 2026-12-30
+
+### Added
+
+- `rk853_each`: DOP853 accepted-step observer with the same PI/I controller, automatic first
+  step, `StopReason` and exact `nfev` conventions as `rk853`/`rk45_each`; forward and backward
+  runs, zero span calls the observer once with no `f` calls, no-op callbacks allocate nothing.
+- `rk853_times`: requested-time sampling on DOP853 degree-7 dense output, forward and backward;
+  builds the interpolant only on accepted steps that cover an interior requested time, adding
+  three field evaluations to `nfev` for those steps; validates sorted times and fails with
+  `std.Malformed { at }`.
+- 8 new tests in `src/tests/dop853_drivers_tests.blood` (119 total) covering observer parity,
+  exact `nfev`, dense-stage accounting, backward/duplicate/zero-span/empty times, validation,
+  exhaustion and zero-allocation budgets.
+
 ## 0.7.0 - 2026-12-30
 
 ### Added

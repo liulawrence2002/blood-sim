@@ -24,7 +24,7 @@ Built and tested with Blood `0.0.28`.
 | `space.blood` | `Space` trait (with per-component `scaled_error`); impls for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` |
 | `ode.blood` | `euler_step`, `midpoint_step`, `rk4_step` for `y' = f(t, y)` |
 | `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
-| `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853` |
+| `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853`, `rk853_each`, `rk853_times` |
 | `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
@@ -177,7 +177,16 @@ let middle = step.dense.eval(0.5) // degree-7 dense output, error O(dt^8)
 - Coefficients, error estimators and dense-output matrices are generated from SciPy's `DOP853`
   (`dop853_coefficients.py` and `rk.py`, pinned commit recorded in `dop853.blood`) and verified
   bit-for-bit against them.
-- `rk853` has no observer or event API yet; dense output is available through `rk853_step`.
+- **Observer and requested-time sampling**: `rk853_each(f, t0, y0, t1, options) { t, y => ... }`
+  calls the observer at `t0` and after every accepted step (forward or backward, zero span calls
+  it once, no-op callbacks allocate nothing). `rk853_times(f, t0, y0, t1, options, times) { t, y
+  => ... }` mirrors `rk45_times` (sorted times in `[t0, t1]` in the integration direction, else
+  `std.Malformed { at }`) and samples interior times from the degree-7 dense output of the
+  accepted step that covers them. Building that interpolant costs three extra calls to `f`, only
+  on steps that contain an interior requested time, and those calls are included in `report.nfev`.
+  Both report the same `stop` reasons and `nfev` conventions as `rk853`.
+- `rk853` still has no event API; terminal events on DOP853 dense output are the next issue
+  (`SIM-003`).
 
 ## Stiff integration (`ros23`, ROS23)
 
@@ -406,14 +415,14 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
   cannot advance `t0`.
 - `velocity_verlet_step`, `symplectic_euler_step` and `yoshida4_step` assume `a(t, x)`;
   velocity-dependent forces belong in `rk4_step` or `rk45`.
-- `rk45_times` fails with `std.Malformed { at }` when a requested time is out of range or out of
-  order for the integration direction. `nbody_accel`/`nbody_step`/`nbody_energy` require finite
-  non-negative `g` and `softening`; `nbody_accel` requires `i < bodies.len()`.
+- `rk45_times` and `rk853_times` fail with `std.Malformed { at }` when a requested time is out of
+  range or out of order for the integration direction. `nbody_accel`/`nbody_step`/`nbody_energy`
+  require finite non-negative `g` and `softening`; `nbody_accel` requires `i < bodies.len()`.
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: event/observer APIs on `rk853`, backward event runs, buffered trajectory
-  output (use `rk45_times` or `rk45_each` with caller-owned storage), and ROS23 dense
+- Not shipped yet: event APIs on `rk853`, backward event runs, buffered trajectory output (use
+  `rk45_times`, `rk853_times` or `rk45_each` with caller-owned storage), and ROS23 dense
   output/events.
 
 ## Comparison with other ecosystems
@@ -443,15 +452,15 @@ push and record.
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Backward integration | yes (`rk45`, `rk853`, `rk45_each`, `rk45_times`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
-| Output / observer | `rk45_each`, `rk45_times` (`t_eval`-style dense sampling), `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
+| Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times` (`t_eval`-style dense sampling), `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, pairwise) | not in SciPy/Rust `ode_solvers`; DiffEq has `NBodySimulator` |
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: event/observer APIs on `rk853`, backward event runs, dense
-segments for buffered output, hybrid multi-event robustness, and higher-order or precision-aware
-stiff follow-ups (`docs/STIFF.md`).
+Next steps, in priority order: terminal event location on DOP853 dense output, backward event
+runs, dense segments for buffered output, hybrid multi-event robustness, and higher-order or
+precision-aware stiff follow-ups (`docs/STIFF.md`).
 
 ## Examples
 
@@ -467,10 +476,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.7.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.8.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.7.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.8.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -503,20 +512,21 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 
 Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
-`hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`): 111 tests
-covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
-fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite
-position/velocity), exact solutions, symplectic energy envelopes, time reversibility including
-time-dependent forcing, a circular orbit, velocity-dependent drag, multi-scale per-component
-tolerances, dense-output accuracy and extrapolation for DOPRI5 and DOP853, controller and
-initial-step behavior, `dt0` / `dt_max` and default first steps, evaluation counts and stop
-reasons, rejection and exhaustion, backward integration, event location and direction
-filtering, hybrid continue/stop/reset callbacks (bouncing ball), the observer, requested-time
-sampling and its validation, N-body acceleration/energy/orbit/momentum and allocation behavior,
-stiff linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and stop
-reasons, overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and
-Hermite interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in
-`src/bench.blood`.
+`hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
+`dop853_drivers_tests.blood`): 119 tests covering convergence order of every stepper (Euler,
+midpoint, RK4, DOPRI5, DOP853, ROS23 in fixed-step and driver form, symplectic Euler, Verlet,
+Yoshida-4, and Hermite position/velocity), exact solutions, symplectic energy envelopes, time
+reversibility including time-dependent forcing, a circular orbit, velocity-dependent drag,
+multi-scale per-component tolerances, dense-output accuracy and extrapolation for DOPRI5 and
+DOP853, controller and initial-step behavior, `dt0` / `dt_max` and default first steps,
+evaluation counts and stop reasons, rejection and exhaustion, backward integration, event
+location and direction filtering, hybrid continue/stop/reset callbacks (bouncing ball), the
+observer (`rk45_each`, `rk853_each`), requested-time sampling and its validation (`rk45_times`,
+`rk853_times` including dense-stage `nfev` accounting), N-body
+acceleration/energy/orbit/momentum and allocation behavior, stiff
+linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and stop reasons,
+overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
+interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, module boundaries and review
 gate. Version history is in [CHANGELOG.md](CHANGELOG.md).

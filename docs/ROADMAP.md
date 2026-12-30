@@ -12,14 +12,15 @@
 | 0.6.0 | `rk45_times` requested-time dense sampling, N-body gravity helpers (`Body`, `nbody_accel`, `nbody_step`, `nbody_energy`), `blood bench` suites, `examples.nbody` |
 | 0.6.1 | Continuous goal loop protocol (`docs/LOOP.md`) and issue ledger (`docs/ISSUES.md`) |
 | 0.7.0 | Stiff solver promoted: `InnerProduct`, `Implicit<M>`, ROS23 direct and matrix-free drivers with shared `Options`/`Report`/`StopReason`/exact `nfev`, `examples.stiff`, `docs/STIFF.md` |
+| 0.8.0 | DOP853 driver observability: `rk853_each` accepted-step observer and `rk853_times` requested-time sampler (degree-7 dense output, dense-stage `nfev` accounting) |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **`rk853` driver APIs.** Expose dense output segments, an accepted-step observer and event
-   location on `Dense853`, so DOP853 can use callbacks and `rk45_hybrid`-style resets.
+1. **Event location on DOP853.** Add terminal events (and later hybrid callbacks) on `Dense853`
+   with the same `Direction`/`EventOptions`/`EventReport` shape as `rk45_event`.
 2. **Backward event runs.** Events and hybrid callbacks are forward-only; define `Direction`
    semantics for decreasing time and test them.
 3. **Dense segments / buffered output.** `rk45_times` samples at requested times through a

@@ -351,3 +351,196 @@ pub fn rk853<S: Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, op
         continue(t, y, core.dt_next, steps, rejected + 1, k1, 0.0, used)
     }
 }
+
+/// Integrate from `t0` to `t1` (forward or backward) with DOP853 and call `on_step(t, y)` at
+/// `t0` and after every accepted step.
+///
+/// Rejected attempts are not reported. `on_step` is an inline closure or named function; it is
+/// never stored and cannot fail. With a no-op observer this matches `rk853` and returns the
+/// same `Report` (same PI/I controller, automatic Hairer first step, `stop` reasons and exact
+/// `nfev`; the three dense-output stages are never run here). `t1 == t0` calls
+/// `on_step(t0, y0)` once and returns `y0` with zero steps and `nfev = 0`.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max`, `dt0`, with `rtol > 0.0`,
+/// `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0` (violations trap
+/// `requires_violation`).
+pub fn rk853_each<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    on_step: (f64, S) -> (),
+) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    on_step(t0, y0)
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let k0 = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let core = dop853_core(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 12u64
+        if !std.f64.is_finite(core.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: core.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if core.error <= 1.0 {
+            let next_dt = cap_step(core.dt_next, options, sgn)
+            let t_next = if last { t1 } else { t + h }
+            on_step(t_next, core.state)
+            if last {
+                break Report { state: core.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], core.error, used)
+        }
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with DOP853 and call `on_sample(t, y)` at
+/// each time in `times`, using the degree-7 dense output of the accepted step that covers it.
+///
+/// `times` must be sorted in the integration direction (non-decreasing when `t1 >= t0`,
+/// non-increasing when `t1 < t0`) and lie within `[t0, t1]`; otherwise the call fails with
+/// `std.Malformed` whose `at` is the first offending index. Duplicates are allowed. Times
+/// equal to `t0` sample `y0` before any step; times equal to `t1` sample the final state.
+/// Multiple times inside one accepted step are sampled from one degree-7 interpolant without
+/// shrinking the step. Building that interpolant costs three extra evaluations of `f`, which
+/// are included in `report.nfev` (and only happens on steps that contain an interior requested
+/// time; endpoint-only times use the step state). Rejected attempts never sample. If the run
+/// stops early (`report.exhausted`), later requested times are not sampled. The integration
+/// matches `rk853_each` with a no-op observer.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0`
+/// (violations trap `requires_violation`).
+pub fn rk853_times<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    times: [f64],
+    on_sample: (f64, S) -> (),
+) -> Report<S>
+    fails { std.Malformed }
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let n = times.len()
+    let forward = t1 >= t0
+    for i in 0..n {
+        let s = times[i]
+        let inside = if forward { s >= t0 && s <= t1 } else { s <= t0 && s >= t1 }
+        let ordered = i == 0u64 || if forward { times[i - 1u64] <= s } else { times[i - 1u64] >= s }
+        if !inside || !ordered {
+            fail std.Malformed { at: i }
+        }
+    }
+
+    let start_index = 0u64
+    while start_index < n && times[start_index] == t0 {
+        on_sample(t0, y0)
+        start_index += 1u64
+    }
+
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let k0 = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+        next: u64 = start_index,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let core = dop853_core(f, t, y, h, k1, options, err_prev)
+        let used0 = nfev + 12u64
+        if !std.f64.is_finite(core.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: core.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used0 }
+        }
+        if core.error <= 1.0 {
+            let next_dt = cap_step(core.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let used = used0
+            let idx = next
+            let covered = idx < n && (if forward { times[idx] <= t_end } else { times[idx] >= t_end })
+            if covered {
+                let first = times[idx]
+                let interior = if forward { first < t_end } else { first > t_end }
+                if interior {
+                    let dense = dop853_dense(f, t, y, h, core.state, core.ks)
+                    used += 3u64
+                    while idx < n && (if forward { times[idx] <= t_end } else { times[idx] >= t_end }) {
+                        let s = times[idx]
+                        let theta = (s - t) / h
+                        let sampled = if theta == 1.0 { core.state.clone() } else { dense.eval(theta) }
+                        on_sample(s, sampled)
+                        idx += 1u64
+                    }
+                } else {
+                    // Only endpoint times are covered: sample the accepted state directly.
+                    while idx < n && (if forward { times[idx] <= t_end } else { times[idx] >= t_end }) {
+                        on_sample(times[idx], core.state.clone())
+                        idx += 1u64
+                    }
+                }
+            }
+            if last {
+                break Report { state: core.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], core.error, used, idx)
+        }
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, 0.0, used0, next)
+    }
+}

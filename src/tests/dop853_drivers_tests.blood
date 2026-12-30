@@ -1,0 +1,179 @@
+/// Hermetic tests for the DOP853 observer (`rk853_each`) and requested-time sampler
+/// (`rk853_times`).
+namespace sim.tests
+
+test "rk853_each records a forward trajectory and matches rk853" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let times: Vec<f64> = []
+    let values: Vec<f64> = []
+    let report = sim.rk853_each(exp_field, 0.0, 1.0, 1.0, options) { t, y =>
+        times.push(t)
+        values.push(y)
+    }
+    assert !report.exhausted
+    assert report.t == 1.0
+    assert times.len() == report.steps + 1u64
+    assert values.len() == times.len()
+    assert times[0] == 0.0 && times[times.len() - 1u64] == 1.0
+    for i in 0..times.len() {
+        assert near(values[i], std.f64.exp(times[i]), 1.0e-8)
+    }
+    let plain = sim.rk853(exp_field, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev
+    assert report.state == plain.state
+}
+
+test "rk853_each records a backward trajectory and handles zero span" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let times: Vec<f64> = []
+    let values: Vec<f64> = []
+    let report = sim.rk853_each(exp_field, 1.0, std.f64.E, 0.0, options) { t, y =>
+        times.push(t)
+        values.push(y)
+    }
+    assert !report.exhausted
+    assert report.t == 0.0
+    assert near(report.state, 1.0, 1.0e-9)
+    assert times.len() == report.steps + 1u64
+    assert times[0] == 1.0 && times[times.len() - 1u64] == 0.0
+    for i in 0..times.len() {
+        if i + 1u64 < times.len() {
+            assert times[i] >= times[i + 1u64]
+        }
+        assert near(values[i], std.f64.exp(times[i]), 1.0e-8)
+    }
+
+    let zero_calls: u64 = 0
+    let seen: Vec<f64> = []
+    let zero: sim.Report<f64> = sim.rk853_each({ (_t: f64, y: f64) -> f64 => { zero_calls += 1; y } }, 1.0, 3.0, 1.0, options) { t, _ =>
+        seen.push(t)
+    }
+    assert zero_calls == 0u64 && zero.nfev == 0u64
+    assert zero.steps == 0u64 && zero.state == 3.0 && !zero.exhausted
+    assert zero.stop == sim.StopReason.ReachedEnd
+    assert seen.len() == 1u64 && seen[0] == 1.0
+}
+
+test "rk853_each counts exact nfev with explicit dt0" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.05, ..sim.Options.default() }
+    let calls: u64 = 0
+    let report = sim.rk853_each({ (_t: f64, y: f64) -> f64 => { calls += 1; y } }, 0.0, 1.0, 1.0, options) { _, _ => () }
+    assert !report.exhausted && report.stop == sim.StopReason.ReachedEnd
+    assert calls == report.nfev
+    assert report.nfev == 1u64 + 12u64 * (report.steps + report.rejected)
+}
+
+test "rk853_times samples interior endpoints and counts dense evaluations" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let calls: u64 = 0
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.rk853_times({ (_t: f64, y: f64) -> f64 => { calls += 1; y } }, 0.0, 1.0, 1.0, options, [0.0, 0.25, 0.5, 1.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted && report.stop == sim.StopReason.ReachedEnd
+    assert calls == report.nfev
+    assert ts.len() == 4u64 && ys.len() == 4u64
+    assert ts[0] == 0.0 && ts[3] == 1.0
+    for i in 0..ts.len() {
+        assert near(ys[i], std.f64.exp(ts[i]), 1.0e-8)
+    }
+    let plain = sim.rk853(exp_field, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.state == plain.state
+    let extra = report.nfev - plain.nfev
+    assert extra > 0u64
+    assert extra % 3u64 == 0u64
+}
+
+test "rk853_times samples backward duplicates, empty times and zero span" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.rk853_times(exp_field, 1.0, std.f64.E, 0.0, options, [1.0, 0.5, 0.0, 0.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted && report.t == 0.0
+    assert near(report.state, 1.0, 1.0e-9)
+    assert ts.len() == 4u64
+    assert ts[0] == 1.0 && ts[3] == 0.0
+    for i in 0..ts.len() {
+        assert near(ys[i], std.f64.exp(ts[i]), 1.0e-8)
+    }
+
+    let none = sim.rk853_times(exp_field, 0.0, 1.0, 1.0, options, [], { _, _ => () })?
+    let plain = sim.rk853(exp_field, 0.0, 1.0, 1.0, options)
+    assert none.state == plain.state && none.steps == plain.steps && none.nfev == plain.nfev
+
+    let zero_seen: Vec<f64> = []
+    let zero = sim.rk853_times(exp_field, 2.0, 5.0, 2.0, options, [2.0, 2.0]) { t, y =>
+        assert t == 2.0 && y == 5.0
+        zero_seen.push(t)
+    }?
+    assert !zero.exhausted && zero.steps == 0u64 && zero.nfev == 0u64
+    assert zero_seen.len() == 2u64
+}
+
+test "rk853_times rejects out-of-range or misordered times" {
+    let options: sim.Options = sim.Options.default()
+    let unsorted = try {
+        let _ = sim.rk853_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 0.6, 0.4, 1.0], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert unsorted
+
+    let outside = try {
+        let _ = sim.rk853_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 1.5], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 1u64,
+    }
+    assert outside
+
+    let backward_order = try {
+        let _ = sim.rk853_times(exp_field, 1.0, 1.0, 0.0, options, [1.0, 0.5, 0.8], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert backward_order
+}
+
+test "rk853_times leaves later times unsampled when the run exhausts" {
+    let options: sim.Options = sim.Options { dt0: 0.01, max_steps: 1u64, ..sim.Options.default() }
+    let seen: Vec<f64> = []
+    let report = sim.rk853_times(exp_field, 0.0, 1.0, 1.0, options, [0.0, 0.005, 0.5, 1.0]) { t, _ =>
+        seen.push(t)
+    }?
+    assert report.exhausted && report.stop == sim.StopReason.MaxSteps
+    assert report.steps == 1u64
+    assert seen.len() == 2u64
+    assert seen[0] == 0.0 && seen[1] == 0.005
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dop853_each_once() -> f64 {
+    let r = sim.rk853_each(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 1.0, sim.Options.default()) { _, _ => () }
+    r.state.x
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dop853_times_once() -> f64 {
+    let state = try {
+        let r = sim.rk853_times(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 1.0, sim.Options.default(), [0.0, 0.25, 0.5, 1.0], { _, _ => () })?
+        r.state.x
+    } catch {
+        std.Malformed { .. } => 0.0,
+    }
+    state
+}
+
+test "rk853_each and rk853_times allocate nothing with no-op callbacks" {
+    assert dop853_each_once() > 0.5
+    assert dop853_times_once() > 0.5
+}

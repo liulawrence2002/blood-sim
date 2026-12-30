@@ -13,7 +13,7 @@ src/                   library modules, all in namespace sim
   space.blood            Space trait and built-in vector-space impls
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
-  dop853.blood           DOP853 stepper/driver and degree-7 dense output
+  dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
   events.blood           terminal event location and rk45_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
@@ -124,6 +124,17 @@ accepted step then samples every remaining requested time at or before its end (
 the last step) using `Dense.eval((s - t) / h)` (or `state` when `theta == 1`). Rejected attempts
 and non-finite stops sample nothing; an exhausted run leaves later times unsampled. The driver's
 `steps`, `rejected`, `nfev` and `stop` match `rk45_each` with a no-op observer.
+
+`rk853_each` is the DOP853 equivalent of `rk45_each`: same loop as `rk853` (PI/I controller with
+exponent `-1/8`, automatic first step, exact `nfev = 1 + probes + 12*(steps+rejected)`, stop
+reasons) with `on_step` called at `t0` and after each accepted step; zero span calls the observer
+once and does not call `f`.
+
+`rk853_times` mirrors `rk45_times` with one difference: the DOP853 driver normally skips the
+three dense-only stages, so when an accepted step covers an interior requested time it calls
+`dop853_dense` (three extra field evaluations) and adds 3 to `nfev`; endpoint-only times use the
+accepted state without extra calls. The dense interpolant is degree 7 (`O(dt^8)`). Validation,
+duplicates, zero span, exhaustion and backward direction follow `rk45_times`.
 
 ## N-body helpers (`nbody.blood`)
 
