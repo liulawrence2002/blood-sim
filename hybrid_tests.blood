@@ -1,0 +1,231 @@
+/// Hermetic tests for hybrid events: continue, stop and state-reset callbacks.
+namespace sim.tests
+
+priv fn hybrid_ball_field(t: f64, s: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(s.y, -0.5)
+}
+
+priv fn hybrid_ground_event(t: f64, s: math.DVec2) -> f64 { s.x }
+
+priv fn hybrid_nonauto_field(t: f64, y: f64) -> f64 { y * std.f64.cos(t) }
+
+priv fn hybrid_time_event(t: f64, y: f64) -> f64 { t - 0.5 }
+
+priv fn hybrid_nan_event(t: f64, y: f64) -> f64 { std.f64.NAN }
+
+priv fn hybrid_nan_field(t: f64, y: f64) -> f64 { std.f64.NAN }
+
+test "hybrid bouncing ball resets velocity at repeated impacts" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(0.0, 10.0)
+    let times: Vec<f64> = []
+    let impacts: Vec<f64> = []
+    let report = sim.rk45_hybrid(hybrid_ball_field, hybrid_ground_event, 0.0, start, 100.0, options, event_options) { hit =>
+        times.push(hit.t)
+        impacts.push(hit.state.y)
+        sim.EventAction.Reset(math.DVec2.new(0.0, -0.5 * hit.state.y))
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.t == 100.0
+    assert report.events == times.len()
+    assert times.len() >= 3u64
+
+    // Analytic bounce times: 40, 60, 70, 75, ... (flight time halves at e = 0.5).
+    assert near(times[0], 40.0, 1.0e-7)
+    assert near(times[1], 60.0, 1.0e-7)
+    assert near(times[2], 70.0, 1.0e-7)
+    assert times.len() == 3u64 || near(times[3], 75.0, 1.0e-7)
+
+    // Pre-impact speeds are -10, -5, -2.5, ... and the reset halves the kinetic energy.
+    assert near(impacts[0], -10.0, 1.0e-7)
+    assert near(impacts[1], -5.0, 1.0e-7)
+    assert near(impacts[2], -2.5, 1.0e-7)
+    let energy = 0.5 * report.state.y * report.state.y + 0.5 * report.state.x
+    let expected = loop (i: u64 = 0, e: f64 = 50.0) {
+        if i == report.events { break e }
+        continue(i + 1u64, e * 0.25)
+    }
+    assert near(energy, expected, 1.0e-6)
+}
+
+test "hybrid Stop matches the terminal event driver at the first crossing" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(0.0, 10.0)
+    let terminal = sim.rk45_event(cannon_field, ground_event, 0.0, start, 100.0, options, event_options)
+    let report = sim.rk45_hybrid(cannon_field, ground_event, 0.0, start, 100.0, options, event_options) { _ =>
+        sim.EventAction.Stop
+    }
+    assert report.stopped
+    assert !report.exhausted
+    assert report.events == 1u64
+    assert report.t == terminal.t
+    assert report.state == terminal.state
+    assert report.g == terminal.g
+    assert report.steps == terminal.steps
+    assert report.rejected == terminal.rejected
+    assert report.dt_next == terminal.dt_next
+    assert near(report.t, 40.0, 1.0e-9)
+}
+
+test "hybrid Continue allows later crossings matching direction filtering" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.05, ..sim.Options.default() }
+    let any = sim.EventOptions.default()
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let first = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, any)
+    let second = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, rising)
+
+    let times: Vec<f64> = []
+    let report = sim.rk45_hybrid({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 6.0, options, any) { hit =>
+        times.push(hit.t)
+        sim.EventAction.Continue
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.t == 6.0
+    assert report.events == 2u64
+    assert times.len() == 2u64
+    assert near(times[0], first.t, 1.0e-12)
+    assert near(times[1], second.t, 1.0e-12)
+    assert near(times[0], std.f64.PI * 0.5, 1.0e-8)
+    assert near(times[1], 3.0 * std.f64.PI * 0.5, 1.0e-8)
+}
+
+test "hybrid Reset reinitializes the derivative for a non-autonomous field" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let report = sim.rk45_hybrid(hybrid_nonauto_field, hybrid_time_event, 0.0, 1.0, 1.5, options, event_options) { _ =>
+        sim.EventAction.Reset(4.0)
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.t == 1.5
+    assert report.events == 1u64
+    // y' = y cos(t) has y = C exp(sin t); after the reset at t = 0.5, C = 4 exp(-sin(0.5)).
+    let expected = 4.0 * std.f64.exp(std.f64.sin(1.5) - std.f64.sin(0.5))
+    assert near(report.state, expected, 1.0e-8)
+}
+
+test "hybrid without a crossing matches rk45" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let plain = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    let report = sim.rk45_hybrid(exp_field, { _, y => y + 1.0 }, 0.0, 1.0, 1.0, options, sim.EventOptions.default()) { _ =>
+        sim.EventAction.Stop
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.events == 0u64
+    assert report.t == 1.0
+    assert report.state == plain.state
+    assert report.steps == plain.steps
+    assert report.rejected == plain.rejected
+    assert report.dt_next == plain.dt_next
+    assert near(report.g, std.f64.E + 1.0, 1.0e-9)
+}
+
+test "hybrid with a non-finite event function never fires and does not hang" {
+    let options: sim.Options = sim.Options.default()
+    let report = sim.rk45_hybrid(exp_field, hybrid_nan_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default()) { _ =>
+        sim.EventAction.Stop
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.events == 0u64
+    assert report.t == 1.0
+    assert std.f64.is_nan(report.g)
+}
+
+test "hybrid zero-length run does not fire an event" {
+    let options: sim.Options = sim.Options.default()
+    let report = sim.rk45_hybrid(exp_field, { _, y => y - 3.0 }, 1.0, 3.0, 1.0, options, sim.EventOptions.default()) { _ =>
+        sim.EventAction.Stop
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.events == 0u64
+    assert report.steps == 0u64
+    assert report.state == 3.0
+    assert report.t == 1.0
+    assert report.g == 0.0
+    assert report.dt_next == 0.0
+}
+
+test "hybrid reports max_steps exhaustion and derivative stalls" {
+    let capped: sim.Options = sim.Options { max_steps: 2u64, ..sim.Options.default() }
+    let stuck = sim.rk45_hybrid(exp_field, { _, y => y + 1.0 }, 0.0, 1.0, 10.0, capped, sim.EventOptions.default()) { _ =>
+        sim.EventAction.Stop
+    }
+    assert stuck.exhausted
+    assert !stuck.stopped
+    assert stuck.events == 0u64
+    assert stuck.steps + stuck.rejected == 2u64
+    assert stuck.t < 10.0
+
+    let nan_run = sim.rk45_hybrid(hybrid_nan_field, { _, y => y + 1.0 }, 0.0, 1.0, 1.0, sim.Options.default(), sim.EventOptions.default()) { _ =>
+        sim.EventAction.Stop
+    }
+    assert nan_run.exhausted
+    assert !nan_run.stopped
+    assert nan_run.steps == 0u64
+    assert nan_run.rejected > 0u64
+    assert nan_run.t == 0.0
+    assert nan_run.state == 1.0
+}
+
+test "hybrid suppresses a root at t0 and after a reset" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let start_root = sim.rk45_hybrid(exp_field, { _, y => y - 1.0 }, 0.0, 1.0, 1.0, options, sim.EventOptions.default()) { _ =>
+        sim.EventAction.Stop
+    }
+    assert !start_root.stopped
+    assert !start_root.exhausted
+    assert start_root.events == 0u64
+    assert start_root.t == 1.0
+    assert near(start_root.state, std.f64.E, 1.0e-9)
+
+    // y' = 1 crosses y = 0 at t = 1; resetting to y = 0 lands on the same root.
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let reset_root = sim.rk45_hybrid({ _, _ => 1.0 }, { _, y => y }, 0.0, -1.0, 2.0, options, rising) { _ =>
+        sim.EventAction.Reset(0.0)
+    }
+    assert !reset_root.stopped
+    assert !reset_root.exhausted
+    assert reset_root.events == 1u64
+    assert reset_root.t == 2.0
+    assert near(reset_root.state, 1.0, 1.0e-9)
+}
+
+test "hybrid Reset at t1 applies the reset state without stepping past t1" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let report = sim.rk45_hybrid(zero_field, { t, _ => t - 1.0 }, 0.0, 1.0, 1.0, options, rising) { _ =>
+        sim.EventAction.Reset(7.0)
+    }
+    assert !report.stopped
+    assert !report.exhausted
+    assert report.events == 1u64
+    assert report.t == 1.0
+    assert report.state == 7.0
+    assert report.g == 0.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hybrid_run_once() -> f64 {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let reset = sim.rk45_hybrid(hybrid_ball_field, hybrid_ground_event, 0.0, math.DVec2.new(0.0, 10.0), 100.0, options, event_options) { hit =>
+        sim.EventAction.Reset(math.DVec2.new(0.0, -0.5 * hit.state.y))
+    }
+    let cont_options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.05, ..sim.Options.default() }
+    let cont = sim.rk45_hybrid({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 6.0, cont_options, sim.EventOptions.default()) { _ =>
+        sim.EventAction.Continue
+    }
+    reset.t + cont.t + reset.state.y
+}
+
+test "hybrid Reset and Continue allocate nothing" {
+    let v = hybrid_run_once()
+    assert v > 0.0
+}

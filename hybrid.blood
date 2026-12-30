@@ -1,0 +1,220 @@
+/// Hybrid events: continuous and state-reset callbacks on dense-output crossings.
+namespace sim
+
+/// What an event callback asks the driver to do after a qualifying crossing.
+@derive(Copy)
+pub enum EventAction<S> {
+    /// Keep integrating, suppressing the crossing at the step's start so the same root
+    /// does not fire again on the next step.
+    Continue
+    /// End the run at the crossing with the dense-output event state and time.
+    Stop
+    /// Replace the state at the crossing with the given state and continue from there.
+    Reset(S)
+}
+
+/// Final state of an `rk45_hybrid` run.
+@derive(Copy)
+pub struct HybridReport<S> {
+    /// State at `t` (the event state on `Stop`, the reset state if a reset happened at `t1`,
+    /// otherwise the state at `t1`).
+    pub state: S
+    /// Time reached (the event time on `Stop`, otherwise `t1`).
+    pub t: f64
+    /// Last event-function value evaluated by the driver (the hit value on `Stop`, the
+    /// value at `t1` after a full run, or the value at the reset state after the last reset).
+    pub g: f64
+    /// Accepted steps (a step cut short by a reset still counts once).
+    pub steps: u64
+    /// Rejected attempts.
+    pub rejected: u64
+    /// Qualifying crossings delivered to `on_event`, including the one that stopped the run.
+    pub events: u64
+    /// Signed step size suggested for the next attempt (not rescaled to an event time).
+    pub dt_next: f64
+    /// `true` when a callback returned `EventAction.Stop`.
+    pub stopped: bool
+    /// `true` when the run stopped before reaching `t1` because `max_steps` attempts were
+    /// used or the step stalled (including after a reset that could not advance time).
+    pub exhausted: bool
+}
+
+// Time fraction at which a step that starts on an event root is sampled to learn which
+// side of the root the state moves to. The root at the start itself is never reported.
+priv const HYBRID_PROBE: f64 = 1.0e-4
+
+// Locate a qualifying root in the dense step between `theta_lo` (with value `g_lo`) and 1.
+priv fn hybrid_locate<S: Space + Copy>(
+    dense: Dense<S>,
+    event: (f64, S) -> f64,
+    t: f64,
+    dt: f64,
+    theta_lo: f64,
+    g_lo: f64,
+    event_options: EventOptions,
+) -> Option<EventHit<S>> {
+    let g1 = event(t + dt, dense.eval(1.0))
+    if !crossed(g_lo, g1, event_options.direction) {
+        return .None
+    }
+    if g1 == 0.0 {
+        let state = dense.eval(1.0)
+        return .Some(EventHit { t: t + dt, state, g: g1 })
+    }
+    let theta = loop (
+        i: u32 = 0u32,
+        lo: f64 = theta_lo,
+        hi: f64 = 1.0,
+        glo: f64 = g_lo,
+    ) {
+        if i >= event_options.max_iter || (hi - lo) * std.f64.abs(dt) <= event_options.tol {
+            break 0.5 * (lo + hi)
+        }
+        let mid = 0.5 * (lo + hi)
+        if mid <= lo || mid >= hi {
+            break mid
+        }
+        let gm = event(t + mid * dt, dense.eval(mid))
+        if gm == 0.0 {
+            break mid
+        }
+        if crossed(glo, gm, event_options.direction) {
+            continue(i + 1u32, lo, mid, glo)
+        }
+        continue(i + 1u32, mid, hi, gm)
+    }
+    let state = dense.eval(theta)
+    let hit_t = t + theta * dt
+    let g = event(hit_t, state)
+    .Some(EventHit { t: hit_t, state, g })
+}
+
+/// Integrate from `t0` to `t1` (forward, `t1 >= t0`) with Dormand-Prince 5(4), calling
+/// `on_event` at every qualifying zero crossing of `event(t, y)` and acting on its answer.
+///
+/// Without a crossing this follows `rk45` and returns the same final state, time, step
+/// counts and `dt_next`. Crossings are found on the accepted step's quartic dense output
+/// exactly as in `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts do not
+/// test `event`, endpoint signs can miss an even number of roots inside one step (bound
+/// step size with `dt_max` for oscillatory event functions), and event-time accuracy is
+/// limited by the `O(dt^5)` interpolant. At most one crossing is reported per accepted step
+/// (the first found on its dense output).
+///
+/// `on_event` receives the `EventHit { t, state, g }` by value and returns an
+/// `EventAction`:
+/// - `Continue` keeps integrating. The step finishes normally, so the reported root is not
+///   re-tested at the next step's start, later crossings can fire, and a crossing at `t1`
+///   finishes the run at `t1`.
+/// - `Stop` ends the run at the crossing, reporting the dense-output event state and time
+///   with `stopped = true` (matching `rk45_event`'s terminal event).
+/// - `Reset(new_state)` replaces the state at the crossing time, re-evaluates the derivative
+///   `f(t_event, new_state)` for FSAL, and continues with the previous suggested step capped
+///   by the remaining interval. A reset that lands on a root does not re-fire that root
+///   immediately: the next accepted step probes just past the reset state to see which side
+///   of the root the new state moves to before testing for the next crossing. Repeated
+///   impacts (for example a bouncing ball) therefore continue to fire.
+///
+/// A callback is an inline closure or named function; it is never stored and cannot fail.
+/// If a reset cannot advance time, or the step otherwise stalls, the run returns
+/// `exhausted = true` without looping forever, and `max_steps` bounds every attempted step.
+/// `on_event` is not called for a zero-length run (`t1 == t0`).
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
+/// `t1 >= t0`, `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`, `max_steps > 0`,
+/// finite positive `event_options.tol` and positive `event_options.max_iter` (violations
+/// trap `requires_violation`).
+pub fn rk45_hybrid<S: Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+    on_event: (EventHit<S>) -> EventAction<S>,
+) -> HybridReport<S>
+    requires t1 >= t0 && finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return HybridReport {
+            state: y0,
+            t: t1,
+            g,
+            steps: 0,
+            rejected: 0,
+            events: 0,
+            dt_next: 0.0,
+            stopped: false,
+            exhausted: false,
+        }
+    }
+    let k0 = f(t0, y0)
+    let g0 = event(t0, y0)
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = first_step(options, t0, t1),
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        g_prev: f64 = g0,
+        events: u64 = 0,
+    ) {
+        let left = t1 - t
+        if left <= 0.0 {
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: false }
+        }
+        if steps + rejected >= options.max_steps {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true }
+        }
+        let last = dt >= left
+        let h = if last { left } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true }
+        }
+        let attempt = rk45_attempt(f, t, y, h, k1, options)
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, 1.0)
+            let g_end = event(t + h, attempt.state)
+            let hit: Option<EventHit<S>> = if g_prev == 0.0 {
+                let gp = event(t + HYBRID_PROBE * h, attempt.dense.eval(HYBRID_PROBE))
+                if crossed(gp, g_end, event_options.direction) {
+                    hybrid_locate(attempt.dense, event, t, h, HYBRID_PROBE, gp, event_options)
+                } else {
+                    .None
+                }
+            } else if crossed(g_prev, g_end, event_options.direction) {
+                locate_event(attempt.dense, event, t, h, event_options)
+            } else {
+                .None
+            }
+            if hit is .Some(point) {
+                let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
+                if action is .Stop {
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: true, exhausted: false }
+                }
+                if action is .Reset(new_state) {
+                    let remaining = t1 - point.t
+                    let rd0 = std.f64.min(next_dt, remaining)
+                    let rd = if rd0 <= 0.0 || point.t + rd0 == point.t { remaining } else { rd0 }
+                    let k_new = f(point.t, new_state)
+                    let g_new = event(point.t, new_state)
+                    continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1)
+                }
+                // Continue: finish the accepted step with its endpoint g as the next start.
+                if last {
+                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: false, exhausted: false }
+                }
+                continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, g_end, events + 1)
+            }
+            if last {
+                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, dt_next: next_dt, stopped: false, exhausted: false }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, g_end, events)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, k1, g_prev, events)
+    }
+}
