@@ -1,0 +1,604 @@
+/// Stiff integration prototype: two companion traits (`InnerProduct` and `Implicit<M>`), a
+/// direct and a matrix-free linear-algebra strategy, and a modified Rosenbrock triple
+/// (Shampine-Reichelt / ode23s / Rosenbrock23) built on them.
+///
+/// SPIKE: this file is a feasibility prototype for the stiff-solver roadmap issue. It is not
+/// documented in README.md and its public names may change. Nothing here is wired into the
+/// explicit steppers or into `sim.Options`' documented guarantees.
+namespace sim
+
+// ---------------------------------------------------------------------------------------------
+// InnerProduct: the smallest companion trait a matrix-free Krylov solver needs on top of
+// `Space`.
+// ---------------------------------------------------------------------------------------------
+
+/// Inner product on a state space, companion to `Space`.
+///
+/// A Krylov solver (`bicgstab` below) needs exactly one operation beyond `Space`:
+/// `<a, b>`. Implementations must be symmetric, linear in each argument, positive definite,
+/// finite for finite inputs, and consistent with the norm: `dot(a, a) == norm(a) * norm(a)`.
+/// The built-in implementations cover `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`,
+/// `math.Vec3` and `Particle<S>`.
+pub trait InnerProduct {
+    /// Inner product `<a, b>`.
+    fn dot(a: Self, b: Self) -> f64
+}
+
+impl InnerProduct for f64 {
+    fn dot(a: f64, b: f64) -> f64 { a * b }
+}
+
+impl InnerProduct for f32 {
+    fn dot(a: f32, b: f32) -> f64 { a.to_f64() * b.to_f64() }
+}
+
+impl InnerProduct for math.DVec2 {
+    fn dot(a: math.DVec2, b: math.DVec2) -> f64 { a.dot(b) }
+}
+
+impl InnerProduct for math.DVec3 {
+    fn dot(a: math.DVec3, b: math.DVec3) -> f64 { a.dot(b) }
+}
+
+impl InnerProduct for math.Vec2 {
+    fn dot(a: math.Vec2, b: math.Vec2) -> f64 {
+        a.x.to_f64() * b.x.to_f64() + a.y.to_f64() * b.y.to_f64()
+    }
+}
+
+impl InnerProduct for math.Vec3 {
+    fn dot(a: math.Vec3, b: math.Vec3) -> f64 {
+        a.x.to_f64() * b.x.to_f64() + a.y.to_f64() * b.y.to_f64() + a.z.to_f64() * b.z.to_f64()
+    }
+}
+
+impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
+    fn dot(a: Particle<S>, b: Particle<S>) -> f64 {
+        InnerProduct.dot(a.pos, b.pos) + InnerProduct.dot(a.vel, b.vel)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Finite-difference helpers.
+// ---------------------------------------------------------------------------------------------
+
+/// `sqrt(machine epsilon)`: the relative perturbation for forward-difference derivatives.
+priv const FD_REL: f64 = 1.4901161193847656e-08
+
+/// Perturbation for a directional derivative at `(t, y)`:
+/// `sqrt(eps) * max(norm(y), |dt| * norm(f0))`, or `sqrt(eps)` when that scale is zero.
+priv fn fd_scale<S: Space + Copy>(y: S, f0: S, dt: f64) -> f64 {
+    let state = y.norm()
+    let rate = std.f64.abs(dt) * f0.norm()
+    let scale = std.f64.max(state, rate)
+    if scale > 0.0 && finite(scale) {
+        FD_REL * scale
+    } else {
+        FD_REL
+    }
+}
+
+/// Perturbation for one finite-difference Jacobian column of a double-precision state
+/// component: `sqrt(eps) * max(|y|, |a| * |f0|)`, or `sqrt(eps)` when that scale is zero.
+priv fn fd_column_step(y: f64, f0: f64, a: f64) -> f64 {
+    let scale = std.f64.max(std.f64.abs(y), std.f64.abs(a * f0))
+    if scale > 0.0 && finite(scale) {
+        FD_REL * scale
+    } else {
+        FD_REL
+    }
+}
+
+/// Forward-difference Jacobian-vector product `J v ≈ (f(t, y + d v) - f0) / d` with
+/// `d = fd_scale(y, f0, dt) / norm(v)`, so the perturbation sits about `sqrt(eps)` away from
+/// `y` in norm. Returns zero for a zero or non-finite `v`; costs one evaluation of `f`.
+priv fn fd_jvp<S: Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64, v: S) -> S {
+    let vn = v.norm()
+    if !(vn > 0.0) || !finite(vn) {
+        return Space.zero()
+    }
+    let d = fd_scale(y, f0, dt) / vn
+    if !(d > 0.0) || !finite(d) {
+        return Space.zero()
+    }
+    let shifted = f(t, y.add(v.scale(d)))
+    shifted.sub(f0).scale(1.0 / d)
+}
+
+/// Forward-difference estimate of the explicit time derivative `T = df/dt` at `(t, y)`:
+/// `(f(t + tau, y) - f0) / tau` with `tau = sqrt(eps) * max(|t|, |dt|)` (or `sqrt(eps)` when
+/// that scale is zero). Costs one evaluation of `f`.
+priv fn fd_time<S: Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64) -> S {
+    let time_scale = std.f64.max(std.f64.abs(t), std.f64.abs(dt))
+    let tau = if time_scale > 0.0 && finite(time_scale) {
+        FD_REL * time_scale
+    } else {
+        FD_REL
+    }
+    let at = t + tau
+    if tau > 0.0 && finite(tau) && at != t {
+        f(at, y).sub(f0).scale(1.0 / tau)
+    } else {
+        Space.zero()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Matrix-free shifted solve: (I - a J) x = b by BiCGSTAB with FD Jacobian-vector products.
+// ---------------------------------------------------------------------------------------------
+
+/// Relative residual tolerance for the inner BiCGSTAB iteration.
+priv const LIN_TOL: f64 = 1.0e-10
+/// Half-iterations (each costs up to two Jacobian-vector products) before giving up.
+priv const LIN_MAX_ITER: u64 = 24u64
+
+/// Solve `(I - a J) x = b` for `x`, where `J v` is a forward-difference Jacobian-vector
+/// product of `f` at `(t, y)` (with `f0 = f(t, y)`) and `a = dt * d`.
+///
+/// BiCGSTAB (van der Vorst 1992) starts from `x = 0` and stops when the residual norm is at
+/// most `LIN_TOL * norm(b)`, or reports failure on breakdown, a non-finite iterate, or after
+/// `LIN_MAX_ITER` iterations. Returns `(x, converged)`. Allocation-free: a fixed set of
+/// state vectors lives in loop registers; there is no Krylov basis and no matrix storage.
+priv fn bicgstab<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f0: S,
+    dt: f64,
+    a: f64,
+    b: S,
+) -> (S, bool) {
+    let bnorm = b.norm()
+    if bnorm == 0.0 {
+        return (Space.zero(), true)
+    }
+    if !(bnorm > 0.0) || !finite(bnorm) {
+        return (Space.zero(), false)
+    }
+    let tol = LIN_TOL * bnorm
+    let r_hat = b.clone()
+    loop (
+        i: u64 = 0u64,
+        r: S = b.clone(),
+        p: S = Space.zero(),
+        v: S = Space.zero(),
+        rho_old: f64 = 1.0,
+        alpha_old: f64 = 1.0,
+        omega_old: f64 = 1.0,
+        x: S = Space.zero(),
+    ) {
+        if r.norm() <= tol {
+            break (x, true)
+        }
+        if i >= LIN_MAX_ITER {
+            break (x, false)
+        }
+        let rho = InnerProduct.dot(r_hat, r)
+        if rho == 0.0 || !finite(rho) {
+            break (x, false)
+        }
+        let p_next = if i == 0u64 {
+            r.clone()
+        } else {
+            let beta = (rho / rho_old) * (alpha_old / omega_old)
+            r.add(p.sub(v.scale(omega_old)).scale(beta))
+        }
+        let v_next = p_next.sub(fd_jvp(f, t, y, f0, dt, p_next).scale(a))
+        let denom = InnerProduct.dot(r_hat, v_next)
+        if denom == 0.0 || !finite(denom) {
+            break (x, false)
+        }
+        let alpha = rho / denom
+        let s = r.sub(v_next.scale(alpha))
+        if s.norm() <= tol {
+            break (x.add(p_next.scale(alpha)), true)
+        }
+        let tvec = s.sub(fd_jvp(f, t, y, f0, dt, s).scale(a))
+        let tt = InnerProduct.dot(tvec, tvec)
+        if !(tt > 0.0) || !finite(tt) {
+            break (x, false)
+        }
+        let omega = InnerProduct.dot(tvec, s) / tt
+        if omega == 0.0 || !finite(omega) {
+            break (x, false)
+        }
+        let x_next = x.add(p_next.scale(alpha)).add(s.scale(omega))
+        let r_next = s.sub(tvec.scale(omega))
+        continue(i + 1u64, r_next, p_next, v_next, rho, alpha, omega, x_next)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Implicit<M>: factor and solve the shifted system (I - a J) x = b.
+// ---------------------------------------------------------------------------------------------
+
+/// A state space that can factor and solve the shifted system `(I - a J) x = b` needed by
+/// linearly implicit (Rosenbrock) steppers.
+///
+/// `J = df/dy` is the Jacobian of the field `f` at `(t, y)` and `a = dt * d` is the step times
+/// the Rosenbrock diagonal weight. `M` is the factored operator returned by `factor` and
+/// consumed by `solve`; one factor is reused for all three stages of a step.
+///
+/// The built-in implementations cover `f64`, `math.DVec2` and `math.DVec3`: `J` is formed by
+/// forward differences (one evaluation of `f` per component, `sqrt(eps)` relative
+/// perturbation), and the factor is the inverse of `I - a J` stored as its columns:
+/// `f64` for `f64`, `(DVec2, DVec2)` for `DVec2`, `(DVec3, DVec3, DVec3)` for `DVec3`.
+/// `factor` returns `.None` for a singular or non-finite factor, which rejects the step and
+/// shrinks `dt`.
+pub trait Implicit<M> {
+    /// Approximate `J = df/dy` at `(t, y)` (given `f0 = f(t, y)`) and factor `I - a J`.
+    fn factor(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, a: f64) -> Option<M>
+    /// Solve `(I - a J) x = b` using a factor produced by `factor`.
+    fn solve(m: M, b: Self) -> Self
+}
+
+impl Implicit<f64> for f64 {
+    fn factor(f: (f64, f64) -> f64, t: f64, y: f64, f0: f64, a: f64) -> Option<f64> {
+        let eps = fd_column_step(y, f0, a)
+        let j = (f(t, y + eps) - f0) / eps
+        let w = 1.0 - a * j
+        if w == 0.0 || !finite(w) {
+            Option.None
+        } else {
+            Option.Some(1.0 / w)
+        }
+    }
+    fn solve(m: f64, b: f64) -> f64 { m * b }
+}
+
+impl Implicit<(math.DVec2, math.DVec2)> for math.DVec2 {
+    fn factor(
+        f: (f64, math.DVec2) -> math.DVec2,
+        t: f64,
+        y: math.DVec2,
+        f0: math.DVec2,
+        a: f64,
+    ) -> Option<(math.DVec2, math.DVec2)> {
+        let ex = fd_column_step(y.x, f0.x, a)
+        let ey = fd_column_step(y.y, f0.y, a)
+        let j0 = f(t, math.DVec2.new(y.x + ex, y.y)).sub(f0).scale(1.0 / ex)
+        let j1 = f(t, math.DVec2.new(y.x, y.y + ey)).sub(f0).scale(1.0 / ey)
+        // W = I - a J with columns w0 = e_x - a j0 and w1 = e_y - a j1.
+        let w00 = 1.0 - a * j0.x
+        let w10 = -a * j0.y
+        let w01 = -a * j1.x
+        let w11 = 1.0 - a * j1.y
+        let det = w00 * w11 - w01 * w10
+        if det == 0.0 || !finite(det) || !finite(w00) || !finite(w01) || !finite(w10) || !finite(w11) {
+            return Option.None
+        }
+        // W^{-1} columns: c0 = (w11, -w10) / det and c1 = (-w01, w00) / det.
+        let c0 = math.DVec2.new(w11 / det, -w10 / det)
+        let c1 = math.DVec2.new(-w01 / det, w00 / det)
+        if !finite(c0.x) || !finite(c0.y) || !finite(c1.x) || !finite(c1.y) {
+            return Option.None
+        }
+        Option.Some((c0, c1))
+    }
+    fn solve(m: (math.DVec2, math.DVec2), b: math.DVec2) -> math.DVec2 {
+        m.0.scale(b.x).add(m.1.scale(b.y))
+    }
+}
+
+impl Implicit<(math.DVec3, math.DVec3, math.DVec3)> for math.DVec3 {
+    fn factor(
+        f: (f64, math.DVec3) -> math.DVec3,
+        t: f64,
+        y: math.DVec3,
+        f0: math.DVec3,
+        a: f64,
+    ) -> Option<(math.DVec3, math.DVec3, math.DVec3)> {
+        let ex = fd_column_step(y.x, f0.x, a)
+        let ey = fd_column_step(y.y, f0.y, a)
+        let ez = fd_column_step(y.z, f0.z, a)
+        let j0 = f(t, math.DVec3.new(y.x + ex, y.y, y.z)).sub(f0).scale(1.0 / ex)
+        let j1 = f(t, math.DVec3.new(y.x, y.y + ey, y.z)).sub(f0).scale(1.0 / ey)
+        let j2 = f(t, math.DVec3.new(y.x, y.y, y.z + ez)).sub(f0).scale(1.0 / ez)
+        // W = I - a J with columns w_i = e_i - a j_i.
+        let w0 = math.DVec3.new(1.0 - a * j0.x, -a * j0.y, -a * j0.z)
+        let w1 = math.DVec3.new(-a * j1.x, 1.0 - a * j1.y, -a * j1.z)
+        let w2 = math.DVec3.new(-a * j2.x, -a * j2.y, 1.0 - a * j2.z)
+        let det = w0.dot(w1.cross(w2))
+        if det == 0.0 || !finite(det) {
+            return Option.None
+        }
+        // Cofactor rows of W are w1 x w2, w2 x w0 and w0 x w1; W^{-1} is their transpose
+        // divided by det, so its columns are assembled from the same three cross products.
+        let r0 = w1.cross(w2).scale(1.0 / det)
+        let r1 = w2.cross(w0).scale(1.0 / det)
+        let r2 = w0.cross(w1).scale(1.0 / det)
+        let c0 = math.DVec3.new(r0.x, r1.x, r2.x)
+        let c1 = math.DVec3.new(r0.y, r1.y, r2.y)
+        let c2 = math.DVec3.new(r0.z, r1.z, r2.z)
+        if !math.DVec3.is_finite(c0) || !math.DVec3.is_finite(c1) || !math.DVec3.is_finite(c2) {
+            return Option.None
+        }
+        Option.Some((c0, c1, c2))
+    }
+    fn solve(m: (math.DVec3, math.DVec3, math.DVec3), b: math.DVec3) -> math.DVec3 {
+        m.0.scale(b.x).add(m.1.scale(b.y)).add(m.2.scale(b.z))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Modified Rosenbrock triple (Shampine & Reichelt 1997, section 4.1; MATLAB ode23s;
+// OrdinaryDiffEq Rosenbrock23).
+// ---------------------------------------------------------------------------------------------
+
+/// Diagonal Rosenbrock parameter `d = 1 / (2 + sqrt(2)) = 1 - 1 / sqrt(2)`.
+pub const ROS23_D: f64 = 0.2928932188134524
+/// Stage-difference coefficient `e32 = 6 + sqrt(2)`.
+pub const ROS23_E32: f64 = 7.414213562373095
+/// Step-size exponent for the third-order local error estimate: `-1/3`.
+priv const ROS23_ERROR_EXPONENT: f64 = -0.3333333333333333
+
+/// One modified Rosenbrock triple (ode23s / Rosenbrock23) attempt of signed size `dt`.
+@derive(Copy)
+pub struct Ros23Step<S> {
+    /// The second-order state `y + dt * k2`. The method is advanced with the lower-order
+    /// formula (no local extrapolation), which is the L-stable one.
+    pub state: S
+    /// Scaled error estimate `(dt / 6) (k1 - 2 k2 + k3)`: `<= 1.0` accepts. Infinite when
+    /// the factor or a stage value is non-finite; such an attempt is always rejected.
+    pub error: f64
+    /// Signed step size suggested for the next attempt.
+    pub dt_next: f64
+}
+
+/// Turn a computed `(y_next, err)` into an attempt result with the standard controller:
+/// `factor = clamp(SAFETY * error^(-1/3), MIN_FACTOR, MAX_FACTOR)`. Non-finite error is
+/// reported as infinite with the smallest shrink.
+priv fn ros23_finish<S: Space + Copy>(y: S, yn: S, err: S, dt: f64, options: Options) -> Ros23Step<S> {
+    let error = err.scaled_error(y, yn, options.rtol, options.atol)
+    if !(error >= 0.0) || !finite(error) {
+        return Ros23Step { state: yn, error: std.f64.INFINITY, dt_next: dt * MIN_FACTOR }
+    }
+    let factor = if error == 0.0 {
+        MAX_FACTOR
+    } else {
+        std.f64.clamp(SAFETY * std.f64.pow(error, ROS23_ERROR_EXPONENT), MIN_FACTOR, MAX_FACTOR)
+    }
+    let raw_next = dt * factor
+    let dt_next = if finite(raw_next) {
+        raw_next
+    } else if dt > 0.0 {
+        std.f64.MAX
+    } else {
+        -std.f64.MAX
+    }
+    Ros23Step { state: yn, error, dt_next }
+}
+
+/// A rejected attempt: infinite error, smallest shrink factor.
+priv fn ros23_failed<S: Space>(dt: f64) -> Ros23Step<S> {
+    Ros23Step { state: Space.zero(), error: std.f64.INFINITY, dt_next: dt * MIN_FACTOR }
+}
+
+/// One modified Rosenbrock triple step using a direct factor of `W = I - dt * d * J`.
+///
+/// With `T = df/dt` at `(t, y)` (forward difference), `W = I - dt * d * J`,
+/// `d = 1 / (2 + sqrt(2))` and `e32 = 6 + sqrt(2)`:
+///
+/// ```text
+/// W k1 = f0 + dt * d * T
+/// f1 = f(t + dt / 2, y + dt * k1 / 2)
+/// W k2 = f1 - k1 + W k1               (so k2 = W^{-1}(f1 - k1) + k1)
+/// y_next = y + dt * k2
+/// f2 = f(t + dt, y_next)
+/// W k3 = f2 - e32 (k2 - f1) - 2 (k1 - f0) + dt * d * T
+/// err = (dt / 6) (k1 - 2 k2 + k3)
+/// ```
+///
+/// One factor serves all three solves. Returns `(y_next, err, f2, ok)`; `f2` is the FSAL
+/// value `f(t + dt, y_next)` for the next accepted step.
+priv fn ros23_core<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f0: S,
+    dt: f64,
+) -> (S, S, S, bool) {
+    let ft = fd_time(f, t, y, f0, dt)
+    let a = dt * ROS23_D
+    let .Some(m) = Implicit.factor(f, t, y, f0, a) else {
+        return (Space.zero(), Space.zero(), Space.zero(), false)
+    }
+    let k1 = Implicit.solve(m, f0.add(ft.scale(a)))
+    let f1 = f(t + 0.5 * dt, y.add(k1.scale(0.5 * dt)))
+    let k2 = Implicit.solve(m, f1.sub(k1)).add(k1)
+    let yn = y.add(k2.scale(dt))
+    let f2 = f(t + dt, yn)
+    let rhs3 = f2.sub(k2.sub(f1).scale(ROS23_E32)).sub(k1.sub(f0).scale(2.0)).add(ft.scale(a))
+    let k3 = Implicit.solve(m, rhs3)
+    let err = k1.sub(k2.scale(2.0)).add(k3).scale(dt / 6.0)
+    (yn, err, f2, true)
+}
+
+/// One modified Rosenbrock triple step, matrix-free: every `W^{-1} b` is a BiCGSTAB solve
+/// whose operator applies `J` by forward differences. Returns `(y_next, err, f2, ok)`.
+priv fn ros23_jf_core<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f0: S,
+    dt: f64,
+) -> (S, S, S, bool) {
+    let ft = fd_time(f, t, y, f0, dt)
+    let a = dt * ROS23_D
+    let (k1, ok1) = bicgstab(f, t, y, f0, dt, a, f0.add(ft.scale(a)))
+    if !ok1 {
+        return (Space.zero(), Space.zero(), Space.zero(), false)
+    }
+    let f1 = f(t + 0.5 * dt, y.add(k1.scale(0.5 * dt)))
+    let (k2s, ok2) = bicgstab(f, t, y, f0, dt, a, f1.sub(k1))
+    if !ok2 {
+        return (Space.zero(), Space.zero(), Space.zero(), false)
+    }
+    let k2 = k2s.add(k1)
+    let yn = y.add(k2.scale(dt))
+    let f2 = f(t + dt, yn)
+    let rhs3 = f2.sub(k2.sub(f1).scale(ROS23_E32)).sub(k1.sub(f0).scale(2.0)).add(ft.scale(a))
+    let (k3, ok3) = bicgstab(f, t, y, f0, dt, a, rhs3)
+    if !ok3 {
+        return (Space.zero(), Space.zero(), Space.zero(), false)
+    }
+    let err = k1.sub(k2.scale(2.0)).add(k3).scale(dt / 6.0)
+    (yn, err, f2, true)
+}
+
+/// One modified Rosenbrock triple (ode23s / Rosenbrock23) step of signed size `dt` from
+/// `(t, y)`, using a direct factor of `W = I - dt * d * J`.
+///
+/// The method advances with the second-order, L-stable formula (no local extrapolation) and
+/// estimates its local error by the third-order formula `(dt / 6)(k1 - 2 k2 + k3)`. One FD
+/// Jacobian factor serves all three stages. Requires `S: Implicit<M>` (`f64`, `math.DVec2`
+/// and `math.DVec3` implement it); `ros23_jf_step` is the matrix-free variant that needs
+/// only `InnerProduct`. Returns the candidate state, a per-component scaled error estimate
+/// (`<= 1.0` accepts) and a suggested signed next step. `dt` must be finite and nonzero, `t`
+/// finite, and `rtol`/`atol` finite and positive (violations trap `requires_violation`).
+pub fn ros23_step<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    options: Options,
+) -> Ros23Step<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let (yn, err, _, ok) = ros23_core(f, t, y, f(t, y), dt)
+    if ok {
+        ros23_finish(y, yn, err, dt, options)
+    } else {
+        ros23_failed(dt)
+    }
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with the modified
+/// Rosenbrock triple (ode23s / Rosenbrock23), using a direct factor of `W = I - dt * d * J`
+/// per attempt.
+///
+/// The driver mirrors `rk45`: same `sim.Options`, same `sim.Report<S>`, same `dt0`/`dt_max`
+/// first-step rules, and accepted steps satisfy the per-component `Space.scaled_error`
+/// tolerance. It is FSAL: the endpoint value `f(t + dt, y_next)` of an accepted step is the
+/// start value of the next, so after the initial evaluation an attempt costs one time
+/// derivative, one FD Jacobian (`S::factor`) and two field evaluations. `dt0` defaults to
+/// `|t1 - t0| / 100` like `rk45`; a stiff transient is resolved by step rejections. Requires
+/// the same preconditions as `rk45` (violations trap `requires_violation`). A non-finite
+/// field or a singular factor makes every attempt report infinite error, so the driver
+/// shrinks the step to a stall and returns `exhausted = true`.
+pub fn ros23<S: Implicit<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    loop (t: f64 = t0, y: S = y0, dt: f64 = first_step(options, t0, t1), steps: u64 = 0, rejected: u64 = 0, f0: S = f_init) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let (yn, err, f2, ok) = ros23_core(f, t, y, f0, h)
+        let attempt = if ok {
+            ros23_finish(y, yn, err, h, options)
+        } else {
+            ros23_failed(h)
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0)
+    }
+}
+
+/// One modified Rosenbrock triple (ode23s / Rosenbrock23) step of signed size `dt` from
+/// `(t, y)`, matrix-free: every stage solve is a BiCGSTAB iteration whose operator applies
+/// the Jacobian by forward-difference Jacobian-vector products, so any
+/// `S: InnerProduct + Space + Copy` works and no factor type is needed.
+///
+/// Same tableau, error estimate and step controller as `ros23_step`; the cost per attempt is
+/// three Krylov solves (typically `2 + n` field evaluations each for an `n`-dimensional
+/// state) instead of one factor reused by three solves.
+pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    options: Options,
+) -> Ros23Step<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let (yn, err, _, ok) = ros23_jf_core(f, t, y, f(t, y), dt)
+    if ok {
+        ros23_finish(y, yn, err, dt, options)
+    } else {
+        ros23_failed(dt)
+    }
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with the modified
+/// Rosenbrock triple (ode23s / Rosenbrock23), solving every stage matrix-free with
+/// finite-difference Jacobian-vector products and BiCGSTAB.
+///
+/// Works for any `S: InnerProduct + Space + Copy` that has no factor type (for example
+/// `Particle<math.DVec2>`), with the same `Options`, `Report<S>`, FSAL reuse and
+/// preconditions as `ros23`. `ros23` is the cheaper direct-factor path for the built-in
+/// double-precision states. The inner relative residual tolerance is a fixed `LIN_TOL`
+/// (`1e-10`) tuned for `f64` states. Single-precision states (`f32`, `math.Vec2`,
+/// `math.Vec3`) pass loose smoke tests because the residual can round to zero, but their
+/// roundoff floor can also make `LIN_TOL` unreachable, in which case the step is rejected;
+/// a precision-aware inner tolerance is remaining work.
+pub fn ros23_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    loop (t: f64 = t0, y: S = y0, dt: f64 = first_step(options, t0, t1), steps: u64 = 0, rejected: u64 = 0, f0: S = f_init) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let (yn, err, f2, ok) = ros23_jf_core(f, t, y, f0, h)
+        let attempt = if ok {
+            ros23_finish(y, yn, err, h, options)
+        } else {
+            ros23_failed(h)
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0)
+    }
+}
