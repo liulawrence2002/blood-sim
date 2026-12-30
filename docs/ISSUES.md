@@ -9,7 +9,6 @@ Status values: `open`, `in-progress`, `resolved`, `blocked`, `wontfix`.
 
 | ID | Priority | Status | Scope and acceptance | Evidence |
 | --- | --- | --- | --- | --- |
-| SIM-002 | P1 | open | **DOP853 driver observability.** Add `rk853_each` (accepted-step observer) and `rk853_times` (requested-time dense sampling) with the same PI/Hairer/`StopReason`/`nfev` semantics as `rk45_each`/`rk45_times`; tests for forward, backward, zero span, exhaustion, validation and zero-allocation; README/ARCHITECTURE updates. | `src/dop853.blood`, `src/observe.blood`, `src/times.blood` |
 | SIM-003 | P1 | open | **Event location on DOP853.** Provide terminal event location on `Dense853` (for example `locate_event853`/`rk853_event` or a shared dense-evaluator abstraction) with `Direction`, `EventOptions`, `EventReport`, dense-output root accuracy, no-finite-event safety and tests; keep `locate_event` for DOPRI5 source-compatible. | `src/events.blood`, `src/dop853.blood` |
 | SIM-004 | P2 | open | **Backward event and hybrid runs.** Allow `rk45_event` and `rk45_hybrid` when `t1 < t0`; define and document `Direction` with respect to increasing time; handle the root at `t0` consistently and test forward/backward parity, resets and exhaustion. | `src/events.blood`, `src/hybrid.blood` |
 | SIM-005 | P2 | open | **Dense segments for callers.** Add a segment/step callback API (for example `rk45_segments`) that hands out `(t, dt, Dense<S>)` for accepted steps so callers can build a reusable interpolant or plot buffer; tests for forward/backward, dense eval inside each segment, zero span and zero-allocation. | `src/adaptive.blood`, `src/times.blood` |
@@ -24,6 +23,7 @@ Status values: `open`, `in-progress`, `resolved`, `blocked`, `wontfix`.
 | --- | --- | --- | --- |
 | SIM-000 | resolved | Initial release series 0.1.0-0.6.0: fixed/adaptive solvers, dense output, events, hybrid callbacks, N-body, requested-time sampling, repository organization, CI, docs and benchmarks. | tags `v0.1.0`-`v0.6.0`, `e8409b5` |
 | SIM-001 | resolved | ROS23 stiff solver promoted from `feat/stiff-spike`: `InnerProduct`, `Implicit<M>` (factor returns `(Option<M>, calls)`), `ROS23_D`, `ROS23_E32`, `Ros23Step`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` in `src/stiff.blood`, wired to shared `Options`/`Report`/`StopReason`/exact `nfev`/PI controller/Hairer first step; `docs/STIFF.md`, `examples/stiff.blood`, 16 stiff tests (111 total). | `6aa312c`, tag `v0.7.0`; `docs/STIFF.md`; `blood test` 111/111 debug+release |
+| SIM-002 | resolved | DOP853 driver observability: `rk853_each` and `rk853_times` added to `src/dop853.blood` with PI/I, Hairer first step, `StopReason`, exact `nfev` (dense-stage +3 only when an interior requested time is sampled), sorted-time validation, forward/backward, zero span, exhaustion and zero-allocation tests; README/ARCHITECTURE/COMPARISON/ROADMAP/CHANGELOG updated; 8 new tests (119 total). | `8a63c59`, tag `v0.8.0`; `src/tests/dop853_drivers_tests.blood`; `blood test` 119/119 debug+release |
 
 ## Run log
 
@@ -31,3 +31,4 @@ Status values: `open`, `in-progress`, `resolved`, `blocked`, `wontfix`.
 | --- | --- | --- | --- | --- |
 | 2026-12-30 | loop setup | created loop protocol and ledger; baseline 0.6.1 docs-only release | `v0.6.1` | `blood check`, `blood lint`, 95/95 tests debug+release, 4 examples, benchmarks smoke, CI green |
 | 2026-12-30 | SIM-001 | resolved: ROS23 stiff solver promoted with shared diagnostics/controller; docs/STIFF.md; examples/stiff.blood; SIM-009 opened for follow-ups | `6aa312c`, tag `v0.7.0` | `blood check` ok, `blood lint` 0, 111/111 tests debug + release, 5 examples run, 7 benchmarks smoke, consumer install of `v0.7.0` |
+| 2026-12-30 | SIM-002 | resolved: `rk853_each` and `rk853_times` added to DOP853 drivers with exact `nfev` dense-stage accounting, validation, backward/zero-span/exhaustion tests; docs updated | `8a63c59`, tag `v0.8.0` | `blood check` ok, `blood lint` 0, 119/119 tests debug + release, 5 examples run, 7 benchmarks smoke, consumer install of `v0.8.0` |
