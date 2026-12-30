@@ -1,0 +1,267 @@
+/// Hermetic tests for the Dormand-Prince 8(5,3) stepper, dense output and driver.
+namespace sim.tests
+
+priv fn dop853_fixed(steps: u64) -> f64 {
+    let dt = 1.0 / steps.to_f64()
+    loop (i: u64 = 0, y: f64 = 1.0) {
+        if i == steps { break y }
+        let s = sim.rk853_step(exp_field, i.to_f64() * dt, y, dt, sim.Options.default())
+        continue(i + 1u64, s.state)
+    }
+}
+
+priv fn dop853_late_nan_field(t: f64, y: f64) -> f64 {
+    if t > 0.005 { std.f64.NAN } else { y }
+}
+
+priv fn dop853_forced_field(t: f64, y: f64) -> f64 { std.f64.sin(t) - y }
+
+// State (x, v): x' = v, v' = -0.6 v - 4 x (gamma = 0.3, omega0 = 2).
+priv fn dop853_damped_field(t: f64, s: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(s.y, -0.6 * s.y - 4.0 * s.x)
+}
+
+priv fn dop853_decay3(t: f64, y: math.DVec3) -> math.DVec3 { y.scale(-1.0) }
+
+priv fn dop853_lorenz(t: f64, s: math.DVec3) -> math.DVec3 {
+    math.DVec3.new(
+        10.0 * (s.y - s.x),
+        s.x * (28.0 - s.z) - s.y,
+        s.x * s.y - (8.0 / 3.0) * s.z,
+    )
+}
+
+priv fn dop853_particle_field(t: f64, p: sim.Particle<f64>) -> sim.Particle<f64> {
+    p.derivative(-p.pos)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dop853_zero_alloc_run() -> f64 {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let step = sim.rk853_step(exp_field, 0.0, 1.0, 0.1, options)
+    let mid = step.dense.eval(0.5)
+    let report = sim.rk853(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 1.0, options)
+    mid + report.state.x
+}
+
+test "rk853 fixed-step state is eighth order" {
+    let coarse = std.f64.abs(dop853_fixed(4u64) - std.f64.E)
+    let fine = std.f64.abs(dop853_fixed(8u64) - std.f64.E)
+    let ratio = coarse / fine
+    assert coarse > 1.0e-12
+    assert ratio > 180.0 && ratio < 320.0
+}
+
+test "rk853 step reports its error and rejects an oversized step" {
+    let options: sim.Options = sim.Options.default()
+    let s = sim.rk853_step(exp_field, 0.0, 1.0, 0.1, options)
+    assert near(s.state, std.f64.exp(0.1), 1.0e-12)
+    assert s.error < 1.0
+    assert s.accepted()
+    assert s.dt_next > 0.1
+
+    let big = sim.rk853_step(exp_field, 0.0, 1.0, 4.0, options)
+    assert big.error > 1.0
+    assert !big.accepted()
+    assert big.dt_next < 4.0
+}
+
+test "rk853 dense output is high order and matches the endpoints" {
+    let options: sim.Options = sim.Options.default()
+    let s = sim.rk853_step(exp_field, 0.0, 1.0, 0.4, options)
+    assert near(s.dense.eval(0.0), 1.0, 1.0e-15)
+    assert near(s.dense.eval(1.0), s.state, 1.0e-14)
+    assert near(s.dense.eval(0.5), std.f64.exp(0.2), 1.0e-8)
+    assert near(s.dense.eval(0.25), std.f64.exp(0.1), 1.0e-8)
+
+    // Degree-7 interpolant: error O(dt^8), so halving the step cuts the midpoint error
+    // by roughly 256 (measured ~263).
+    let coarse = std.f64.abs(s.dense.eval(0.5) - std.f64.exp(0.2))
+    let fine_step = sim.rk853_step(exp_field, 0.0, 1.0, 0.2, options)
+    let fine = std.f64.abs(fine_step.dense.eval(0.5) - std.f64.exp(0.1))
+    let ratio = coarse / fine
+    assert coarse > 1.0e-10
+    assert ratio > 210.0 && ratio < 320.0
+
+    assert std.f64.is_finite(s.dense.eval(1.5))
+    assert std.f64.is_finite(s.dense.eval(-0.5))
+    assert std.f64.is_nan(s.dense.eval(std.f64.NAN))
+}
+
+test "rk853 driver integrates y' = y over [0, 1] to tight tolerance" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-12, atol: 1.0e-14, ..sim.Options.default() }
+    let report = sim.rk853(exp_field, 0.0, 1.0, 1.0, options)
+    assert !report.exhausted
+    assert report.t == 1.0
+    assert report.steps > 1u64
+    assert near(report.state, std.f64.E, 1.0e-10)
+    // DOPRI5 needs ~68 steps at this tolerance; DOP853 needs far fewer.
+    assert report.steps < 20u64
+}
+
+test "rk853 driver matches closed forms for oscillators" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-11, atol: 1.0e-13, ..sim.Options.default() }
+
+    let harmonic = sim.rk853(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 10.0, options)
+    assert !harmonic.exhausted
+    assert near(harmonic.state.x, std.f64.cos(10.0), 1.0e-9)
+    assert near(harmonic.state.y, -std.f64.sin(10.0), 1.0e-9)
+    let energy = harmonic.state.x * harmonic.state.x + harmonic.state.y * harmonic.state.y
+    assert near(energy, 1.0, 1.0e-9)
+
+    // Damped oscillator x'' + 0.6 x' + 4 x = 0, x(0) = 1, v(0) = 0.
+    let gamma = 0.3
+    let beta = std.f64.sqrt(4.0 - gamma * gamma)
+    let t = 5.0
+    let damped = sim.rk853(dop853_damped_field, 0.0, math.DVec2.new(1.0, 0.0), t, options)
+    assert !damped.exhausted
+    let damped_x = std.f64.exp(-gamma * t) * (std.f64.cos(beta * t) + gamma / beta * std.f64.sin(beta * t))
+    let damped_v = std.f64.exp(-gamma * t) * (-(4.0 / beta) * std.f64.sin(beta * t))
+    assert near(damped.state.x, damped_x, 1.0e-9)
+    assert near(damped.state.y, damped_v, 1.0e-9)
+
+    // Forced oscillator y' + y = sin t, y(0) = 1.
+    let forced = sim.rk853(dop853_forced_field, 0.0, 1.0, 5.0, options)
+    assert !forced.exhausted
+    let forced_exact = 0.5 * (std.f64.sin(5.0) - std.f64.cos(5.0)) + 1.5 * std.f64.exp(-5.0)
+    assert near(forced.state, forced_exact, 1.0e-9)
+}
+
+test "rk853 works with DVec3 and Lorenz" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-11, atol: 1.0e-13, ..sim.Options.default() }
+    let decay = sim.rk853(dop853_decay3, 0.0, math.DVec3.new(1.0, -2.0, 0.5), 2.0, options)
+    assert !decay.exhausted
+    let e = std.f64.exp(-2.0)
+    assert near(decay.state.x, e, 1.0e-10)
+    assert near(decay.state.y, -2.0 * e, 1.0e-10)
+    assert near(decay.state.z, 0.5 * e, 1.0e-10)
+
+    let lorenz_options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let lorenz = sim.rk853(dop853_lorenz, 0.0, math.DVec3.new(1.0, 1.0, 1.0), 1.0, lorenz_options)
+    assert !lorenz.exhausted
+    assert near(lorenz.state.x, -9.37857001092536, 1.0e-7)
+    assert near(lorenz.state.y, -8.35703378842699, 1.0e-7)
+    assert near(lorenz.state.z, 29.3623253373637, 1.0e-7)
+}
+
+test "rk853 advances Particle state through Space" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-11, atol: 1.0e-13, ..sim.Options.default() }
+    let start = sim.Particle.new(1.0, 0.0)
+    let report = sim.rk853(dop853_particle_field, 0.0, start, 3.0, options)
+    assert !report.exhausted
+    assert near(report.state.pos, std.f64.cos(3.0), 1.0e-9)
+    assert near(report.state.vel, -std.f64.sin(3.0), 1.0e-9)
+
+    let step = sim.rk853_step(dop853_particle_field, 0.0, start, 0.2, options)
+    let mid = step.dense.eval(0.5)
+    assert near(mid.pos, std.f64.cos(0.1), 1.0e-8)
+    assert near(mid.vel, -std.f64.sin(0.1), 1.0e-8)
+}
+
+test "rk853 uses dt0 and dt_max and defaults to span over 100" {
+    let one_step: sim.Options = sim.Options { dt0: 1.0e-6, max_steps: 1u64, ..sim.Options.default() }
+    let report = sim.rk853(exp_field, 0.0, 1.0, 1.0, one_step)
+    assert report.exhausted
+    assert report.steps == 1u64
+    assert near(report.t, 1.0e-6, 1.0e-18)
+    assert report.dt_next > 0.0
+
+    let capped: sim.Options = sim.Options { dt0: 1.0, dt_max: 0.01, max_steps: 1u64, ..sim.Options.default() }
+    let capped_report = sim.rk853(exp_field, 0.0, 1.0, 1.0, capped)
+    assert capped_report.exhausted
+    assert near(capped_report.t, 0.01, 1.0e-15)
+
+    let by_default = sim.rk853(exp_field, 0.0, 1.0, 1.0, sim.Options { max_steps: 1u64, ..sim.Options.default() })
+    assert by_default.exhausted
+    assert by_default.steps == 1u64
+    assert near(by_default.t, 0.01, 1.0e-15)
+
+    let limited: sim.Options = sim.Options { dt_max: 0.01, rtol: 1.0e-3, atol: 1.0e-6, ..sim.Options.default() }
+    let forced = sim.rk853({ t, _ => std.f64.cos(t) }, 0.0, 0.0, 1.0, limited)
+    assert !forced.exhausted
+    assert forced.steps >= 100u64
+    assert near(forced.state, std.f64.sin(1.0), 1.0e-3)
+    assert forced.dt_next <= 0.01
+}
+
+test "rk853 handles a zero span without calling f" {
+    let calls: u64 = 0
+    let same: sim.Report<f64> = sim.rk853({ _, y => { calls += 1; y } }, 1.0, 3.0, 1.0, sim.Options.default())
+    assert calls == 0u64
+    assert same.state == 3.0
+    assert same.steps == 0u64
+    assert same.t == 1.0
+    assert !same.exhausted
+}
+
+test "rk853 stops cleanly when the derivative is not finite" {
+    let options: sim.Options = sim.Options.default()
+
+    let nan_run = sim.rk853(nan_field, 0.0, 1.0, 1.0, options)
+    assert nan_run.exhausted
+    assert nan_run.steps == 0u64
+    assert nan_run.rejected > 0u64
+    assert nan_run.t == 0.0
+    assert nan_run.state == 1.0
+
+    let inf_run = sim.rk853(inf_field, 0.0, 1.0, 1.0, options)
+    assert inf_run.exhausted
+    assert inf_run.steps == 0u64
+    assert inf_run.rejected > 0u64
+    assert inf_run.t == 0.0
+    assert inf_run.state == 1.0
+
+    let late_run = sim.rk853(dop853_late_nan_field, 0.0, 1.0, 1.0, options)
+    assert late_run.exhausted
+    assert late_run.steps > 0u64
+    assert late_run.rejected > 0u64
+    assert late_run.t > 0.0 && late_run.t <= 0.005
+    assert near(late_run.state, std.f64.exp(late_run.t), 1.0e-5)
+}
+
+test "rk853 supports backward time and signed dense output" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report = sim.rk853(exp_field, 1.0, std.f64.E, 0.0, options)
+    assert !report.exhausted
+    assert report.t == 0.0
+    assert report.dt_next < 0.0
+    assert near(report.state, 1.0, 1.0e-10)
+
+    let step = sim.rk853_step(exp_field, 1.0, std.f64.E, -0.05, options)
+    assert near(step.state, std.f64.exp(0.95), 1.0e-10)
+    assert near(step.dense.eval(0.5), std.f64.exp(0.975), 1.0e-9)
+    assert step.dt_next < 0.0
+}
+
+test "rk853 handles extreme finite spans and caps dt_next" {
+    let huge = sim.rk853(zero_field, 0.0, 7.0, 1.0e308, sim.Options.default())
+    assert !huge.exhausted
+    assert huge.t == 1.0e308
+    assert huge.state == 7.0
+    assert std.f64.is_finite(huge.dt_next)
+    assert huge.dt_next > 0.0
+
+    let t1 = std.f64.from_bits(1u64)
+    let tiny = sim.rk853(zero_field, 0.0, 1.0, t1, sim.Options.default())
+    assert !tiny.exhausted
+    assert tiny.steps == 1u64
+    assert tiny.t == t1
+    assert tiny.state == 1.0
+}
+
+test "rk853 counts function evaluations and reuses FSAL" {
+    let step_calls: u64 = 0
+    let step: sim.Step853<f64> = sim.rk853_step({ _, y => { step_calls += 1; y } }, 0.0, 1.0, 0.1, sim.Options.default())
+    assert step.state > 1.0
+    assert step_calls == 16u64
+
+    let calls: u64 = 0
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report: sim.Report<f64> = sim.rk853({ _, y => { calls += 1; y } }, 0.0, 1.0, 1.0, options)
+    assert !report.exhausted
+    assert calls == 1u64 + 12u64 * (report.steps + report.rejected)
+}
+
+test "rk853 allocates nothing on step, dense and driver paths" {
+    assert dop853_zero_alloc_run() != 0.0
+}

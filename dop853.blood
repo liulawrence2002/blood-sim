@@ -1,0 +1,332 @@
+/// High-order explicit Runge-Kutta: Dormand-Prince 8(5,3) with order-7 dense output.
+///
+/// The tableau, error estimators and dense-output matrices follow SciPy's `DOP853`
+/// (`scipy/integrate/_ivp/dop853_coefficients.py` and `scipy/integrate/_ivp/rk.py`).
+/// Source: GitHub `scipy/scipy` commit f0f982afa1acf5b77334ca63a2808adae334c2d6
+/// (latest release v1.18.1 at the time); blob SHAs f39f2f3650d321e2c475d4e220f9769139118a5e
+/// for dop853_coefficients.py and 1ef49c8e406335bbb7425ea07ae2963c1ad9c388 for rk.py.
+/// Every numeric literal below was generated from those arrays and verified bit-for-bit
+/// against them (parse the literal back, compare IEEE-754 bits); the row-sum order
+/// conditions (`sum_j A[i][j] == C[i]`) and the unit/zero sums of B/E3/E5 were checked too.
+namespace sim
+
+priv const D853_C: [f64; 16] = [
+    0.0,
+    0.05260015195876773,
+    0.0789002279381516,
+    0.1183503419072274,
+    0.2816496580927726,
+    0.3333333333333333,
+    0.25,
+    0.3076923076923077,
+    0.6512820512820513,
+    0.6,
+    0.8571428571428571,
+    1.0,
+    1.0,
+    0.1,
+    0.2,
+    0.7777777777777778,
+]
+
+priv const D853_A: [[f64; 16]; 16] = [
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.05260015195876773, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.0197250569845379, 0.0591751709536137, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.02958758547680685, 0.0, 0.08876275643042054, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.2413651341592667, 0.0, -0.8845494793282861, 0.924834003261792, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.037037037037037035, 0.0, 0.0, 0.17082860872947386, 0.12546768756682242, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.037109375, 0.0, 0.0, 0.17025221101954405, 0.06021653898045596, -0.017578125, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.03709200011850479, 0.0, 0.0, 0.17038392571223998, 0.10726203044637328, -0.015319437748624402, 0.008273789163814023, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.6241109587160757, 0.0, 0.0, -3.3608926294469414, -0.868219346841726, 27.59209969944671, 20.154067550477894, -43.48988418106996, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.47766253643826434, 0.0, 0.0, -2.4881146199716677, -0.590290826836843, 21.230051448181193, 15.279233632882423, -33.28821096898486, -0.020331201708508627, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [-0.9371424300859873, 0.0, 0.0, 5.186372428844064, 1.0914373489967295, -8.149787010746927, -18.52006565999696, 22.739487099350505, 2.4936055526796523, -3.0467644718982196, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [2.273310147516538, 0.0, 0.0, -10.53449546673725, -2.0008720582248625, -17.9589318631188, 27.94888452941996, -2.8589982771350235, -8.87285693353063, 12.360567175794303, 0.6433927460157636, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.054293734116568765, 0.0, 0.0, 0.0, 0.0, 4.450312892752409, 1.8915178993145003, -5.801203960010585, 0.3111643669578199, -0.1521609496625161, 0.20136540080403034, 0.04471061572777259, 0.0, 0.0, 0.0, 0.0],
+    [0.056167502283047954, 0.0, 0.0, 0.0, 0.0, 0.0, 0.25350021021662483, -0.2462390374708025, -0.12419142326381637, 0.15329179827876568, 0.00820105229563469, 0.007567897660545699, -0.008298, 0.0, 0.0, 0.0],
+    [0.03183464816350214, 0.0, 0.0, 0.0, 0.0, 0.028300909672366776, 0.053541988307438566, -0.05492374857139099, 0.0, 0.0, -0.00010834732869724932, 0.0003825710908356584, -0.00034046500868740456, 0.1413124436746325, 0.0, 0.0],
+    [-0.42889630158379194, 0.0, 0.0, 0.0, 0.0, -4.697621415361164, 7.683421196062599, 4.06898981839711, 0.3567271874552811, 0.0, 0.0, 0.0, -0.0013990241651590145, 2.9475147891527724, -9.15095847217987, 0.0],
+]
+
+priv const D853_E3: [f64; 13] = [
+    -0.18980075407240762,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    4.450312892752409,
+    1.8915178993145003,
+    -5.801203960010585,
+    -0.4226823213237919,
+    -0.1521609496625161,
+    0.20136540080403034,
+    0.02265179219836082,
+    0.0,
+]
+
+priv const D853_E5: [f64; 13] = [
+    0.01312004499419488,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -1.2251564463762044,
+    -0.4957589496572502,
+    1.6643771824549864,
+    -0.35032884874997366,
+    0.3341791187130175,
+    0.08192320648511571,
+    -0.022355307863886294,
+    0.0,
+]
+
+priv const D853_D: [[f64; 16]; 4] = [
+    [-8.428938276109013, 0.0, 0.0, 0.0, 0.0, 0.5667149535193777, -3.0689499459498917, 2.38466765651207, 2.117034582445028, -0.871391583777973, 2.2404374302607883, 0.6315787787694688, -0.08899033645133331, 18.148505520854727, -9.194632392478356, -4.436036387594894],
+    [10.427508642579134, 0.0, 0.0, 0.0, 0.0, 242.28349177525817, 165.20045171727028, -374.5467547226902, -22.113666853125306, 7.733432668472264, -30.674084731089398, -9.332130526430229, 15.697238121770845, -31.139403219565178, -9.35292435884448, 35.81684148639408],
+    [19.985053242002433, 0.0, 0.0, 0.0, 0.0, -387.0373087493518, -189.17813819516758, 527.8081592054236, -11.57390253995963, 6.8812326946963, -1.0006050966910838, 0.7777137798053443, -2.778205752353508, -60.19669523126412, 84.32040550667716, 11.99229113618279],
+    [-25.69393346270375, 0.0, 0.0, 0.0, 0.0, -154.18974869023643, -231.5293791760455, 357.6391179106141, 93.40532418362432, -37.45832313645163, 104.0996495089623, 29.8402934266605, -43.53345659001114, 96.32455395918828, -39.17726167561544, -149.72683625798564],
+]
+
+// Controller conventions match adaptive.blood. DOP853's embedded error estimator is order 7,
+// so the asymptotic exponent is -1 / (7 + 1) = -0.125.
+priv const D853_SAFETY: f64 = 0.9
+priv const D853_MIN_FACTOR: f64 = 0.2
+priv const D853_MAX_FACTOR: f64 = 5.0
+priv const D853_ERROR_EXPONENT: f64 = -0.125
+
+/// Degree-7 dense-output interpolant over one DOP853 step.
+///
+/// For an attempt of signed width `dt` starting at `(t0, y0)`, `eval(theta)` returns the
+/// interpolated state at `t0 + theta * dt`. `theta = 0` returns `y0`; `theta = 1` matches
+/// `Step853.state` up to floating-point rounding. Values of `theta` in `[0, 1]`
+/// interpolate (error `O(dt^8)` for a step of width `dt`); values outside extrapolate.
+/// The interpolant follows SciPy's `Dop853DenseOutput` (Hairer's continuous extension) and
+/// is populated for every attempt, accepted or rejected; it is not a new integration step.
+@derive(Copy)
+pub struct Dense853<S> {
+    y0: S
+    f: [S; 7]
+}
+
+/// State interpolated inside the step at `theta` (`0` is the start, `1` is the end).
+pub fn Dense853.eval<S: Space + Copy>(d: Dense853<S>, theta: f64) -> S {
+    let y: S = Space.zero()
+    for i in 0..7 {
+        y = y.add(d.f[6 - i])
+        if i % 2 == 0 {
+            y = y.scale(theta)
+        } else {
+            y = y.scale(1.0 - theta)
+        }
+    }
+    y.add(d.y0)
+}
+
+/// One Dormand-Prince 8(5,3) attempt.
+@derive(Copy)
+pub struct Step853<S> {
+    /// The eighth-order candidate state.
+    pub state: S
+    /// Scaled error estimate: `<= 1.0` accepts the step.
+    pub error: f64
+    /// Signed step size suggested for the next attempt.
+    pub dt_next: f64
+    /// Degree-7 dense-output interpolant over `[t, t + dt]` for this attempt.
+    pub dense: Dense853<S>
+}
+
+/// Whether the attempt is within tolerance.
+pub fn Step853.accepted<S>(s: Step853<S>) -> bool { s.error <= 1.0 }
+
+@derive(Copy)
+priv struct Core853<S> {
+    state: S
+    error: f64
+    dt_next: f64
+    ks: [S; 16]
+}
+
+// Computes the 12-stage step (K0..K11 plus the endpoint derivative K12), the two embedded
+// error sums and the next-step suggestion. The three extra dense-output stages are not run
+// here, so the driver pays 12 evaluations per attempt (FSAL reuses K12 as the next K0).
+priv fn dop853_core<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    k1: S,
+    options: Options,
+) -> Core853<S> {
+    let ks: [S; 16] = [Space.zero(); 16]
+    ks[0] = k1
+    for s in 1..12 {
+        let acc: S = Space.zero()
+        for j in 0..s {
+            let a = D853_A[s][j]
+            if a != 0.0 {
+                acc = acc.add(ks[j].scale(a))
+            }
+        }
+        ks[s] = f(t + D853_C[s] * dt, y.add(acc.scale(dt)))
+    }
+    let sum: S = Space.zero()
+    for j in 0..12 {
+        let b = D853_A[12][j]
+        if b != 0.0 {
+            sum = sum.add(ks[j].scale(b))
+        }
+    }
+    let state = y.add(sum.scale(dt))
+    ks[12] = f(t + dt, state)
+
+    let err5: S = Space.zero()
+    let err3: S = Space.zero()
+    for j in 0..13 {
+        if D853_E5[j] != 0.0 {
+            err5 = err5.add(ks[j].scale(D853_E5[j]))
+        }
+        if D853_E3[j] != 0.0 {
+            err3 = err3.add(ks[j].scale(D853_E3[j]))
+        }
+    }
+    let r5 = err5.scaled_error(y, state, options.rtol, options.atol)
+    let r3 = err3.scaled_error(y, state, options.rtol, options.atol)
+    let denom = std.f64.hypot(r5, 0.1 * r3)
+    let error = if denom == 0.0 { 0.0 } else { std.f64.abs(dt) * r5 * r5 / denom }
+
+    let factor = if error == 0.0 {
+        D853_MAX_FACTOR
+    } else if error > 0.0 && std.f64.is_finite(error) {
+        std.f64.clamp(D853_SAFETY * std.f64.pow(error, D853_ERROR_EXPONENT), D853_MIN_FACTOR, D853_MAX_FACTOR)
+    } else {
+        D853_MIN_FACTOR
+    }
+    let raw_next = dt * factor
+    let dt_next = if finite(raw_next) {
+        raw_next
+    } else if dt > 0.0 {
+        std.f64.MAX
+    } else {
+        -std.f64.MAX
+    }
+    Core853 { state, error, dt_next, ks }
+}
+
+// Runs the three extra stages of the order-7 continuous extension and builds the seven
+// polynomial coefficients F of SciPy's Dop853DenseOutput.
+priv fn dop853_dense<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    state: S,
+    stages: [S; 16],
+) -> Dense853<S> {
+    let ks: [S; 16] = stages.clone()
+    for s in 13..16 {
+        let acc: S = Space.zero()
+        for j in 0..s {
+            let a = D853_A[s][j]
+            if a != 0.0 {
+                acc = acc.add(ks[j].scale(a))
+            }
+        }
+        ks[s] = f(t + D853_C[s] * dt, y.add(acc.scale(dt)))
+    }
+    let delta = state.sub(y)
+    let poly: [S; 7] = [Space.zero(); 7]
+    poly[0] = delta
+    poly[1] = ks[0].scale(dt).sub(delta)
+    poly[2] = delta.scale(2.0).sub(ks[12].add(ks[0]).scale(dt))
+    for r in 0..4 {
+        let acc: S = Space.zero()
+        for j in 0..16 {
+            let d = D853_D[r][j]
+            if d != 0.0 {
+                acc = acc.add(ks[j].scale(d))
+            }
+        }
+        poly[3 + r] = acc.scale(dt)
+    }
+    Dense853 { y0: y, f: poly }
+}
+
+/// One Dormand-Prince 8(5,3) step of signed size `dt` from `(t, y)`.
+///
+/// Calls `f` sixteen times: the twelve-stage eighth-order step (stages 0 through 11), the
+/// endpoint derivative at the new state, and three extra stages for the degree-7 dense
+/// output. Returns the eighth-order state together with a component-wise scaled error
+/// estimate (`Space.scaled_error`; `<= 1.0` accepts) combining DOP853's two embedded error
+/// estimators (orders 5 and 3), a suggested signed next step size and the dense-output
+/// interpolant. Positive `dt` steps forward in time, negative `dt` backward. `dt` must be
+/// finite and nonzero, `t` finite, and `rtol`/`atol` finite and positive (violations trap
+/// `requires_violation`).
+pub fn rk853_step<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    options: Options,
+) -> Step853<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let k1 = f(t, y)
+    let core = dop853_core(f, t, y, dt, k1, options)
+    let dense = dop853_dense(f, t, y, dt, core.state, core.ks)
+    Step853 { state: core.state, error: core.error, dt_next: core.dt_next, dense }
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with adaptive
+/// Dormand-Prince 8(5,3).
+///
+/// The first step magnitude is `options.dt0` when positive, otherwise `|t1 - t0| / 100`
+/// (falling back to the whole interval when that cannot advance `t0`), capped by
+/// `options.dt_max`. A step is accepted when its scaled error is at most `1.0`; accepted
+/// steps reuse the endpoint derivative as the next first stage (FSAL), so after the initial
+/// evaluation each attempt costs twelve new calls to `f` (the three dense-output stages are
+/// not run by the driver). The step-size controller uses the adaptive.blood safety `0.9`,
+/// clamp `[0.2, 5.0]` and exponent `-1/8`. Stops early with `exhausted = true` if
+/// `options.max_steps` attempts are used up or the step stalls. `t1 == t0` returns `y0` with
+/// zero steps and does not call `f`. For `t1 < t0` the driver steps backward with negative
+/// step sizes; `dt_next` in the report is signed accordingly.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0`
+/// (violations trap `requires_violation`). If `f` returns NaN or infinity, every attempt
+/// is rejected, the step shrinks to a stall and the run returns `exhausted = true` without
+/// hanging (at the last accepted state if `f` went non-finite mid-run).
+pub fn rk853<S: Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let k0 = f(t0, y0)
+
+    loop (t: f64 = t0, y: S = y0, dt: f64 = first_step(options, t0, t1), steps: u64 = 0, rejected: u64 = 0, k1: S = k0) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let core = dop853_core(f, t, y, h, k1, options)
+        if core.error <= 1.0 {
+            let next_dt = cap_step(core.dt_next, options, sgn)
+            if last {
+                break Report { state: core.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
+            }
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12])
+        }
+        continue(t, y, core.dt_next, steps, rejected + 1, k1)
+    }
+}
