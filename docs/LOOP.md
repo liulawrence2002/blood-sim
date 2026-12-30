@@ -3,9 +3,11 @@
 Goal: keep improving `sim` through small, verified, published units until the open issue ledger
 in [ISSUES.md](ISSUES.md) is empty, while recording anything new that turns up.
 
-The loop is run by an OpenCode automation on a fixed interval. Each firing starts a fresh agent
-with a self-contained brief that says to read `AGENTS.md`, this file and `docs/ISSUES.md`, then
-resolve exactly one open issue.
+The loop is run by an OpenCode automation on a fixed interval (every hour). Each firing delivers a
+self-contained prompt that says to read `AGENTS.md`, this file and `docs/ISSUES.md`, then resolve
+exactly one open issue. Active automation: `sim continuous goal loop` (`aut_2c84efff30012Y56cDHr2Z7hYZ`,
+every hour, America/New_York). Pause it from OpenCode's automation controls or ask the loop
+session to pause it.
 
 ## Operating rules
 
