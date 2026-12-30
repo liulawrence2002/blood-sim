@@ -1,8 +1,9 @@
 # sim
 
 Continuous-time simulation for [Blood](https://blood-lang.org): fixed-step ODE integrators, an
-adaptive Dormand-Prince 5(4) solver with per-component error control, FSAL reuse, quartic dense
-output and terminal event location, an accepted-step observer, forward and backward time,
+adaptive Dormand-Prince 5(4) solver with per-component error control, PI step-size control,
+FSAL reuse, quartic dense output, terminal and hybrid event callbacks, an accepted-step observer,
+forward and backward time, a high-order Dormand-Prince 8(5,3) solver with degree-7 dense output,
 symplectic particle mechanics (including fourth-order Yoshida) and Hermite interpolation.
 
 Pure Blood, `caps: []`, zero FFI, zero `unsafe`, and every step and driver loop allocates
@@ -17,8 +18,10 @@ Built and tested with Blood `0.0.28`.
 | --- | --- |
 | `space.blood` | `Space` trait (with per-component `scaled_error`); impls for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` |
 | `ode.blood` | `euler_step`, `midpoint_step`, `rk4_step` for `y' = f(t, y)` |
-| `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `rk45` |
+| `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
+| `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event` |
+| `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `mechanics.blood` | `Particle<S>` (`pos`, `vel`), `Particle.at/new/derivative/kinetic_energy/hermite`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step` |
 
@@ -37,7 +40,8 @@ pub trait Space {
 ```
 
 `Particle<S>` is itself a `Space`, so `Particle<S>` works with every first-order stepper too
-(`rk4_step`, `midpoint_step`, `euler_step`, `rk45`, `rk45_each`, `rk45_event`, `locate_event`).
+(`rk4_step`, `midpoint_step`, `euler_step`, `rk45`, `rk853`, `rk45_each`, `rk45_event`,
+`rk45_hybrid`, `locate_event`).
 
 ## Fixed-step ODEs (`y' = f(t, y)`)
 
@@ -68,10 +72,10 @@ fn spin(t: f64, y: math.DVec3) -> math.DVec3 { math.DVec3.new(-y.y, y.x, 0.0) }
 let y = sim.rk4_step(spin, 0.0, math.DVec3.new(1.0, 0.0, 0.0), 0.001)
 ```
 
-## Adaptive integration (`rk45`)
+## Adaptive integration (`rk45`, order 5(4))
 
-Dormand-Prince 5(4) with component-wise error control, step-size rejection, FSAL reuse and
-quartic dense output. Forward when `t1 >= t0`, backward when `t1 < t0`.
+Dormand-Prince 5(4) with component-wise error control, PI step-size control, step-size rejection,
+FSAL reuse and quartic dense output. Forward when `t1 >= t0`, backward when `t1 < t0`.
 
 ```blood
 fn decay(t: f64, y: f64) -> f64 { -y }
@@ -81,11 +85,21 @@ let report = sim.rk45(decay, 0.0, 1.0, 5.0, options)
 // report.state  -> state at report.t
 // report.t      -> 5.0 unless report.exhausted
 // report.steps, report.rejected, report.dt_next (signed), report.exhausted
+// report.stop   -> StopReason (ReachedEnd, MaxSteps, Stalled, NonFinite, Event)
+// report.nfev   -> exact number of calls to f
 ```
 
 - `sim.rk45_step(f, t, y, dt, options) -> sim.Step<S>` performs one attempt of signed size `dt`
   and returns `{ state, error, dt_next, dense }`; `error <= 1.0` accepts it (`step.accepted()`).
   `dt` must be finite and nonzero, positive forward and negative backward.
+- **Step-size control**: `Options.pi` (default `true`) uses the PI controller, damping step
+  changes with the previous accepted error; `pi: false` restores the plain I-only controller.
+  Rejected attempts reset controller history and do not update it. Both use safety `0.9`, clamp
+  `[0.2, 5.0]` and error exponent `-0.2`.
+- **Automatic first step**: when `Options.dt0 == 0.0`, a Hairer-style initial-step heuristic uses
+  the derivative at `(t0, y0)` and one Euler probe evaluation to pick the first step (capped by
+  `dt_max`, with a safe whole-interval fallback for tiny or narrow spans and non-finite probes).
+  An explicit `dt0 > 0.0` is used as a capped magnitude with no probe.
 - **Error control is per component** (`Space.scaled_error`): each component is divided by its own
   `atol + rtol * max(|y|, |y_next|)`, then combined by RMS for vectors (and `max` of the position
   and velocity measures for `Particle`). A tiny component next to a huge one still gets its own
@@ -103,16 +117,41 @@ let after = step.dense.eval(1.5)   // theta outside [0, 1] extrapolates
 
   The interpolant is populated for every attempt, accepted or rejected; it is not a new step.
 
-- `sim.rk45(f, t0, y0, t1, options) -> sim.Report<S>` drives the step from `t0` to `t1`. The first
-  step magnitude is `options.dt0` when positive, otherwise `|t1 - t0| / 100` (or one whole-interval
-  step when that cannot advance `t0`), capped by `dt_max`. Accepted steps reuse the last derivative
-  evaluation as the next first stage (FSAL), so after the initial evaluation each accepted step
-  costs six new calls to `f`. It stops early with `exhausted = true` if `max_steps` attempts are
-  used up or the step stalls.
+- `sim.rk45(f, t0, y0, t1, options) -> sim.Report<S>` drives the step from `t0` to `t1`. Accepted
+  steps reuse the last derivative evaluation as the next first stage (FSAL), so each attempt costs
+  six new calls to `f` after the initial evaluation. It stops early with `exhausted = true` and
+  `report.stop` set when `max_steps` attempts are used up (`MaxSteps`), the step stalls (`Stalled`),
+  or a derivative/state becomes non-finite (`NonFinite`).
 - **Backward time**: `sim.rk45(f, 1.0, std.f64.E, 0.0, options)` integrates back to `0.0`, with
   negative `dt_next` in the report and in `rk45_step` results.
 - `sim.Options` defaults: `rtol = 1e-6`, `atol = 1e-9`, `dt_max = 0.0` (no cap beyond the
-  interval), `dt0 = 0.0` (automatic), `max_steps = 100_000`.
+  interval), `dt0 = 0.0` (automatic Hairer heuristic), `max_steps = 100_000`, `pi = true`.
+- **Evaluation counts** (`report.nfev`): zero span is `0`; nonzero span is
+  `1 + 6 * (steps + rejected)` with explicit `dt0 > 0`, and `2 + 6 * (steps + rejected)` when the
+  automatic first step runs its probe (if `f(t0, y0)` is already non-finite the probe is skipped).
+
+## High-order adaptive integration (`rk853`, Dormand-Prince 8(5,3))
+
+For tight tolerances and smooth high-accuracy work, `sim.rk853` and `sim.rk853_step` implement
+DOP853 with the same `Options`, `Space.scaled_error`, `Report`, PI controller and forward/backward
+support as `rk45`:
+
+```blood
+let report = sim.rk853(decay, 0.0, 1.0, 1.0, options) // Report<S> with stop and nfev
+let step = sim.rk853_step(decay, 0.0, 1.0, 0.2, options)
+let middle = step.dense.eval(0.5) // degree-7 dense output, error O(dt^8)
+```
+
+- `rk853_step` calls `f` 16 times: 12 stages plus endpoint derivative plus 3 dense-output stages.
+  `rk853` reuses the endpoint derivative (FSAL) and skips the dense-only stages, so each attempt
+  costs 12 new calls to `f` (`nfev` follows the same probe/span rules as `rk45` with 12 instead
+  of 6). The controller uses exponent `-1/8` with the same safety and clamp.
+- `Dense853.eval(theta)` is the degree-7 continuous extension; `theta = 1` matches `Step853.state`
+  up to rounding; values outside `[0, 1]` extrapolate.
+- Coefficients, error estimators and dense-output matrices are generated from SciPy's `DOP853`
+  (`dop853_coefficients.py` and `rk.py`, pinned commit recorded in `dop853.blood`) and verified
+  bit-for-bit against them.
+- `rk853` has no observer or event API yet; dense output is available through `rk853_step`.
 
 ## Events (`rk45_event`, `locate_event`)
 
@@ -133,17 +172,46 @@ let report = sim.rk45_event(
 - `Direction`: `Any`, `Rising` (negative to positive), `Falling` (positive to negative).
 - `EventOptions`: `direction = Any`, `tol = 1e-12` (absolute time width of the bisection bracket,
   not a bound on event-time error), `max_iter = 80`.
-- `EventReport<S>`: `{ state, t, g, steps, rejected, dt_next, found, exhausted }`. Without a
-  crossing it matches `rk45`; when an event fires, `state` is the dense-output state at the root,
-  not an extra integration step, and `dt_next` comes from the bracketing attempt.
+- `EventReport<S>`: `{ state, t, g, steps, rejected, dt_next, found, exhausted, stop, nfev }`.
+  Without a crossing it matches `rk45` (including `stop` and `nfev`); when an event fires,
+  `state` is the dense-output state at the root, `stop = StopReason.Event`, `found = true`, and
+  `dt_next` comes from the bracketing attempt.
 - `sim.locate_event(dense, event, t, dt, event_options) -> Option<EventHit<S>>` locates the first
   qualifying zero inside one `Dense` step (`EventHit { t, state, g }`); `locate_event` also works
   on dense steps from backward `rk45_step` calls, while `rk45_event` itself is forward-only.
 - Limitations: zeros at `t0` are not reported (`g(t0, y0) == 0` is suppressed); crossings are
   detected from endpoint signs, so an even number of roots inside one step can be missed (bound
   step size with `dt_max` for oscillatory `g`); event-time accuracy is limited by the `O(dt^5)`
-  dense interpolant; rejected attempts do not call `event`; there is no state reset or continuous
-  callback yet.
+  dense interpolant; rejected attempts do not call `event`.
+
+## Hybrid events (`rk45_hybrid`)
+
+Continue, stop or reset state at crossings, for bouncing balls, impacts and other hybrid systems:
+
+```blood
+let report = sim.rk45_hybrid(cannon, ground, 0.0, math.DVec2.new(0.0, 10.0), 100.0, opts, event_opts) { hit =>
+    if hit.g >= 0.0 { sim.EventAction.Continue } else { sim.EventAction.Reset(hit.state) }
+}
+```
+
+- `EventAction<S>`: `Continue` keeps integrating (the step finishes normally so the same root is
+  not re-fired), `Stop` ends the run at the crossing with `stopped = true` and
+  `stop = StopReason.Event`, and `Reset(new_state)` replaces the state at the crossing time,
+  re-evaluates the derivative for FSAL and continues with the previous suggested step capped by
+  the remaining interval.
+- Root-at-start guard: when a step starts on a root (at `t0`, after `Continue` on an endpoint root,
+  or after `Reset` landing on a root), the driver probes just past the start with the dense
+  interpolant to see which side the new state moves to, so repeated impacts (bouncing ball) still
+  fire without duplicate detections of the same root.
+- `HybridReport<S>`: `{ state, t, g, steps, rejected, events, dt_next, stopped, exhausted, stop,
+  nfev }`. `events` counts callback invocations (including Stop); `nfev` counts calls to `f`
+  (including the extra derivative evaluation after a `Reset`).
+- `on_event` is an inline closure or named function receiving `EventHit<S>` by value; it is never
+  stored and cannot fail. Same forward-only, `t0` suppression, endpoint-bracketing and `O(dt^5)`
+  accuracy limits as `rk45_event`; at most one crossing is reported per accepted step, and a fixed
+  probe fraction means Zeno-like arcs shorter than the probe stop firing callbacks.
+- A non-finite derivative stops the run with `stop = StopReason.NonFinite`; a reset that cannot
+  advance time stalls cleanly with `stop = StopReason.Stalled`.
 
 ## Recording accepted steps (`rk45_each`)
 
@@ -159,7 +227,8 @@ let report = sim.rk45_each(decay, 0.0, 1.0, 1.0, options) { t, y =>
 
 `on_step(t, y)` is called once at `t0` and after every accepted step (rejected attempts are not
 reported). It is an inline closure or named function; it cannot fail. With a no-op observer the
-driver allocates nothing and matches `rk45`. Forward or backward.
+driver allocates nothing and matches `rk45` (including the PI controller, automatic first step,
+`stop` and `nfev`). Forward or backward.
 
 ## Particle mechanics (`x'' = a(t, x)`)
 
@@ -211,27 +280,28 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 
 ## Semantics and limits
 
-- `rk45`, `rk45_each` and `rk45_event` require finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`,
-  `dt_max` and `dt0`, with `rtol > 0`, `atol > 0`, `dt_max >= 0`, `dt0 >= 0` and `max_steps > 0`;
-  violations trap (`requires_violation`). Finite endpoints whose difference overflows (`t1 - t0`
-  infinite) are rejected by that rule instead of burning `max_steps` attempts.
-- `rk45_step` requires finite `t`, finite nonzero `dt`, and finite positive `rtol`/`atol`.
-  `Particle.hermite` requires `dt != 0`. Event options require finite positive `tol` and positive
-  `max_iter`.
+- `rk45`, `rk45_each`, `rk45_event`, `rk45_hybrid` and `rk853` require finite `t0`, `t1`,
+  `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with `rtol > 0`, `atol > 0`, `dt_max >= 0`,
+  `dt0 >= 0` and `max_steps > 0`; violations trap (`requires_violation`). Finite endpoints whose
+  difference overflows (`t1 - t0` infinite) are rejected by that rule instead of burning
+  `max_steps` attempts.
+- `rk45_step` and `rk853_step` require finite `t`, finite nonzero `dt`, and finite positive
+  `rtol`/`atol`. `Particle.hermite` requires `dt != 0`. Event options require finite positive
+  `tol` and positive `max_iter`.
 - `t1 == t0` returns `y0` with zero steps and does not call `f` (`rk45_each` still calls the
-  observer once at `t0`).
-- If `f` returns NaN or infinity, every attempt is rejected; the driver shrinks the step until it
-  stalls and returns `exhausted = true` without hanging. If `f` is non-finite from the start,
-  `steps == 0` and `t` is unchanged; if `f` turns non-finite mid-run, the run stalls at the last
-  accepted state (`t` unchanged from there, `steps > 0`).
+  observer once at `t0`; `rk45_hybrid` evaluates `event(t1, y0)` for `g`).
+- If `f` returns NaN or infinity, the driver stops immediately with `stop = StopReason.NonFinite`
+  and `exhausted = true` without hanging. If `f` is non-finite from the start, `steps == 0` and
+  `t` is unchanged; if `f` turns non-finite mid-run, the run stops at the last accepted state.
 - Suggested steps stay finite when finite inputs overflow the controller (`dt_next` is capped at
-  `±std.f64.MAX`), and the automatic first step falls back to the whole interval when `span / 100`
+  `±std.f64.MAX`), and the automatic first step falls back to the whole interval when its estimate
   cannot advance `t0`.
 - `velocity_verlet_step`, `symplectic_euler_step` and `yoshida4_step` assume `a(t, x)`;
   velocity-dependent forces belong in `rk4_step` or `rk45`.
-- Not included yet: state-reset / continuous events, DOP853 or other higher-order pairs, PI
-  step-size control and an automatic initial-step heuristic, implicit/stiff solvers, multi-body
-  force assembly, trajectory recording in a single buffer, and `nfev`/stop-reason diagnostics.
+- Not shipped yet: a stiff/implicit solver (a validated ROS23 prototype with `InnerProduct` and
+  `Implicit<M>` traits and a matrix-free BiCGSTAB path exists on the `feat/stiff-spike` branch and
+  is not part of this package surface yet), event/observer APIs on `rk853`, backward event runs,
+  multi-body force assembly, and buffered trajectory recording.
 
 ## Comparison with other ecosystems
 
@@ -241,30 +311,31 @@ output models), Boost.Odeint (fixed/adaptive steppers, observers, integraters, s
 RKN), Julia `DifferentialEquations.jl` (large solver suite, callbacks, dense output, saveat) and
 SUNDIALS CVODE/ARKODE (stiff multistep/implicit, rootfinding).
 
-| Capability | `sim` v0.3.0 | SciPy / Rust `ode_solvers` / odeint / DiffEq |
+| Capability | `sim` v0.4.0 | SciPy / Rust `ode_solvers` / odeint / DiffEq |
 | --- | --- | --- |
 | Fixed-step RK | Euler, midpoint, RK4 | RK4, higher orders |
-| Adaptive non-stiff | DOPRI5 (5(4)) | RK45/DOPRI5, DOP853, Cash-Karp, Tsit5/Vern |
+| Adaptive non-stiff | DOPRI5 (5(4)), DOP853 (8(5,3)) | RK45/DOPRI5, DOP853, Cash-Karp, Tsit5/Vern |
 | Per-component tolerances | yes | yes (array `atol`) |
-| Dense output | quartic (DOPRI5), cubic Hermite (particles) | yes (orders 4-7) |
-| FSAL reuse | yes | yes |
-| Events / root finding | terminal events with direction on dense output | SciPy events, DiffEq callbacks, CVODE rootfinding |
+| Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
+| Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (particles) | yes (orders 4-7) |
+| FSAL reuse | yes (DOPRI5 and DOP853) | yes |
+| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on dense output | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
-| Backward integration | yes | yes |
+| Backward integration | yes (`rk45`, `rk853`, `rk45_each`) | yes |
+| Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4 | odeint symplectic Euler/RKN; DiffEq symplectic |
-| Stiff / implicit | no (roadmap) | Radau, BDF, Rosenbrock, CVODE |
+| Stiff / implicit | prototype on `feat/stiff-spike` (not shipped) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: PI step-size controller and Hairer initial-step heuristic, DOP853
-(order 8 with order-7 dense output), state-reset/continuous event callbacks, stiff implicit
-solvers, and diagnostics (`nfev`, stop reason).
+Next steps, in priority order: review and promote the ROS23 stiff prototype, event/observer APIs
+on `rk853` and backward event runs, multi-body force helpers, and buffered trajectory output.
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.3.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.4.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.3.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.4.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -293,14 +364,16 @@ blood lint
 ```
 
 Tests live in `*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
-`adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`): 53 tests covering
-convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, symplectic Euler, Verlet,
-Yoshida-4, and Hermite position/velocity), exact solutions, symplectic energy envelopes, time
-reversibility including time-dependent forcing, a circular orbit, velocity-dependent drag,
-multi-scale per-component tolerances, dense-output accuracy and extrapolation, `dt0`/`dt_max`
-and default first steps, rejection and exhaustion, backward integration, event location and
-direction filtering, the observer, overflow/subnormal span handling, non-finite derivatives,
-zero-allocation budgets, and Hermite interpolation.
+`adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
+`hybrid_tests.blood`): 83 tests covering convergence order of every stepper (Euler, midpoint,
+RK4, DOPRI5, DOP853, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity), exact
+solutions, symplectic energy envelopes, time reversibility including time-dependent forcing, a
+circular orbit, velocity-dependent drag, multi-scale per-component tolerances, dense-output
+accuracy and extrapolation for DOPRI5 and DOP853, controller and initial-step behavior, `dt0` /
+`dt_max` and default first steps, evaluation counts and stop reasons, rejection and exhaustion,
+backward integration, event location and direction filtering, hybrid continue/stop/reset
+callbacks (bouncing ball), the observer, overflow/subnormal span handling, non-finite
+derivatives, zero-allocation budgets, and Hermite interpolation.
 
 ## License
 
