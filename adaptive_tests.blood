@@ -1,0 +1,93 @@
+/// Hermetic tests for the adaptive Dormand-Prince 5(4) stepper and driver.
+namespace sim.tests
+
+priv fn exp_field(t: f64, y: f64) -> f64 { y }
+
+priv fn oscillator_field(t: f64, s: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(s.y, -s.x)
+}
+
+priv fn nan_field(t: f64, y: f64) -> f64 { std.f64.NAN }
+
+priv fn inf_field(t: f64, y: f64) -> f64 { std.f64.INFINITY }
+
+test "rk45 step matches exp(0.1) and reports its error" {
+    let options: sim.Options = sim.Options.default()
+    assert options.rtol > 0.0 && options.atol > 0.0
+    let s = sim.rk45_step(exp_field, 0.0, 1.0, 0.1, options)
+    assert near(s.state, std.f64.exp(0.1), 1.0e-8)
+    assert s.error < 1.0
+    assert s.accepted()
+    assert s.dt_next > 0.1
+
+    // A step far too large for the tolerance is flagged as rejected.
+    let big = sim.rk45_step(exp_field, 0.0, 1.0, 4.0, options)
+    assert big.error > 1.0
+    assert !big.accepted()
+    assert big.dt_next < 4.0
+}
+
+test "rk45 driver integrates y' = y over [0, 1] to tolerance" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    assert !report.exhausted
+    assert report.t == 1.0
+    assert report.steps > 1u64
+    assert report.rejected == 0u64
+    assert near(report.state, std.f64.E, 1.0e-9)
+}
+
+test "rk45 driver conserves harmonic oscillator energy" {
+    // State (x, v) with x' = v, v' = -x. Energy x^2 + v^2 = 1 along the exact orbit.
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let start = math.DVec2.new(1.0, 0.0)
+    let report = sim.rk45(oscillator_field, 0.0, start, 20.0, options)
+    assert !report.exhausted
+    let energy = report.state.x * report.state.x + report.state.y * report.state.y
+    assert near(energy, 1.0, 1.0e-6)
+    assert near(report.state.x, std.f64.cos(20.0), 1.0e-6)
+    assert near(report.state.y, -std.f64.sin(20.0), 1.0e-6)
+}
+
+test "rk45 driver handles a zero interval and reports exhaustion" {
+    let options: sim.Options = sim.Options.default()
+    let same = sim.rk45(exp_field, 1.0, 3.0, 1.0, options)
+    assert same.state == 3.0
+    assert same.steps == 0u64
+    assert same.t == 1.0
+    assert !same.exhausted
+
+    let capped: sim.Options = sim.Options { max_steps: 2u64, ..sim.Options.default() }
+    let stuck = sim.rk45(exp_field, 0.0, 1.0, 10.0, capped)
+    assert stuck.exhausted
+    assert stuck.t < 10.0
+    assert stuck.steps + stuck.rejected == 2u64
+    assert stuck.state > 1.0
+}
+
+test "rk45 stops cleanly when the derivative is not finite" {
+    let options: sim.Options = sim.Options.default()
+
+    let nan_run = sim.rk45(nan_field, 0.0, 1.0, 1.0, options)
+    assert nan_run.exhausted
+    assert nan_run.steps == 0u64
+    assert nan_run.rejected > 0u64 && nan_run.rejected < 1000u64
+    assert nan_run.t == 0.0
+    assert nan_run.state == 1.0
+
+    let inf_run = sim.rk45(inf_field, 0.0, 1.0, 1.0, options)
+    assert inf_run.exhausted
+    assert inf_run.steps == 0u64
+    assert inf_run.rejected > 0u64 && inf_run.rejected < 1000u64
+    assert inf_run.t == 0.0
+    assert inf_run.state == 1.0
+}
+
+test "rk45 driver respects dt_max and tunes its step size" {
+    let options: sim.Options = sim.Options { dt_max: 0.01, rtol: 1.0e-3, atol: 1.0e-6, ..sim.Options.default() }
+    let report = sim.rk45({ t, _ => std.f64.cos(t) }, 0.0, 0.0, 1.0, options)
+    assert !report.exhausted
+    assert report.steps >= 100u64
+    assert near(report.state, std.f64.sin(1.0), 1.0e-3)
+    assert report.dt_next <= 0.01
+}

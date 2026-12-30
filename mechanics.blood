@@ -1,0 +1,82 @@
+/// Second-order particle mechanics: symplectic steppers for `x'' = a(t, x)`.
+namespace sim
+
+/// A point mass in a state space `S` (for example `f64`, `math.DVec2` or `math.DVec3`).
+///
+/// `Particle<S>` is itself a `Space`, so the first-order steppers in `sim` (for example
+/// `rk4_step`) advance it too: `Particle.derivative` turns an acceleration into the field
+/// those steppers expect.
+@derive(Copy)
+pub struct Particle<S> {
+    pub pos: S
+    pub vel: S
+}
+
+/// A particle at `pos`, at rest.
+pub fn Particle.at<S: Space>(move pos: S) -> Particle<S> {
+    Particle { pos, vel: Space.zero() }
+}
+
+/// A particle at `pos` moving with velocity `vel`.
+pub fn Particle.new<S>(move pos: S, move vel: S) -> Particle<S> {
+    Particle { pos, vel }
+}
+
+impl<S: Space + Copy> Space for Particle<S> {
+    fn zero() -> Particle<S> {
+        Particle { pos: Space.zero(), vel: Space.zero() }
+    }
+    fn add(a: Particle<S>, b: Particle<S>) -> Particle<S> {
+        Particle { pos: a.pos.add(b.pos), vel: a.vel.add(b.vel) }
+    }
+    fn sub(a: Particle<S>, b: Particle<S>) -> Particle<S> {
+        Particle { pos: a.pos.sub(b.pos), vel: a.vel.sub(b.vel) }
+    }
+    fn scale(a: Particle<S>, s: f64) -> Particle<S> {
+        Particle { pos: a.pos.scale(s), vel: a.vel.scale(s) }
+    }
+    fn norm(a: Particle<S>) -> f64 {
+        std.f64.hypot(a.pos.norm(), a.vel.norm())
+    }
+}
+
+/// One semi-implicit (symplectic) Euler step under acceleration `a(t, x)`.
+///
+/// Updates velocity first, then position with the new velocity. First order, but it
+/// conserves a nearby shadow energy on oscillatory problems where explicit Euler gains energy.
+pub fn symplectic_euler_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Particle<S>, dt: f64) -> Particle<S> {
+    let vel = p.vel.add(a(t, p.pos).scale(dt))
+    let pos = p.pos.add(vel.scale(dt))
+    Particle { pos, vel }
+}
+
+/// One velocity-Verlet step under a position-dependent acceleration `a(t, x)`.
+///
+/// Second order and time-reversible: it conserves energy up to a bounded oscillation for
+/// oscillatory systems. Do not use it for velocity-dependent forces (drag); advance those
+/// with `rk4_step` on a `Particle<S>` and `Particle.derivative`.
+pub fn velocity_verlet_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Particle<S>, dt: f64) -> Particle<S> {
+    let acc0 = a(t, p.pos)
+    let half = 0.5 * dt
+    let pos = p.pos.add(p.vel.scale(dt)).add(acc0.scale(half * dt))
+    let vel_half = p.vel.add(acc0.scale(half))
+    let acc1 = a(t + dt, pos)
+    let vel = vel_half.add(acc1.scale(half))
+    Particle { pos, vel }
+}
+
+/// The time derivative of a particle under acceleration `acc`: `(p.vel, acc)`.
+///
+/// Call it inside the field passed to `rk4_step` (or any other `sim` integrator) to include
+/// drag or other velocity-dependent forces:
+/// `fn drag(t: f64, p: Particle<f64>) -> Particle<f64> { p.derivative(-p.pos - p.vel) }`
+/// then `rk4_step(drag, t, p, dt)`.
+pub fn Particle.derivative<S: Space + Copy>(p: Particle<S>, acc: S) -> Particle<S> {
+    Particle { pos: p.vel, vel: acc }
+}
+
+/// Kinetic energy `m * v^2 / 2` of a particle of mass `mass`.
+pub fn Particle.kinetic_energy<S: Space + Copy>(p: Particle<S>, mass: f64) -> f64 {
+    let v = p.vel.norm()
+    0.5 * mass * v * v
+}

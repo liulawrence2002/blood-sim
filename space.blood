@@ -1,0 +1,68 @@
+/// State spaces the integrators can advance.
+namespace sim
+
+/// A real vector space with a norm: states an integrator can add, scale and measure.
+///
+/// Implement this for your own state type to use every generic stepper in `sim` with it.
+/// The built-in implementations cover `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`
+/// and `math.Vec3`; `Particle<S>` is a space whenever `S` is.
+pub trait Space {
+    /// The zero state.
+    fn zero() -> Self
+    /// Component-wise sum `a + b`.
+    fn add(a: Self, b: Self) -> Self
+    /// Component-wise difference `a - b`.
+    fn sub(a: Self, b: Self) -> Self
+    /// Scalar multiple `a * s`.
+    fn scale(a: Self, s: f64) -> Self
+    /// Error measure used by adaptive steppers (Euclidean norm for vectors).
+    fn norm(a: Self) -> f64
+}
+
+impl Space for f64 {
+    fn zero() -> f64 { 0.0 }
+    fn add(a: f64, b: f64) -> f64 { a + b }
+    fn sub(a: f64, b: f64) -> f64 { a - b }
+    fn scale(a: f64, s: f64) -> f64 { a * s }
+    fn norm(a: f64) -> f64 { std.f64.abs(a) }
+}
+
+impl Space for f32 {
+    fn zero() -> f32 { 0.0 }
+    fn add(a: f32, b: f32) -> f32 { a + b }
+    fn sub(a: f32, b: f32) -> f32 { a - b }
+    fn scale(a: f32, s: f64) -> f32 { a * s.to_f32() }
+    fn norm(a: f32) -> f64 { std.f32.abs(a).to_f64() }
+}
+
+impl Space for math.DVec2 {
+    fn zero() -> math.DVec2 { math.DVec2.ZERO }
+    fn add(a: math.DVec2, b: math.DVec2) -> math.DVec2 { a.add(b) }
+    fn sub(a: math.DVec2, b: math.DVec2) -> math.DVec2 { a.sub(b) }
+    fn scale(a: math.DVec2, s: f64) -> math.DVec2 { a.scale(s) }
+    fn norm(a: math.DVec2) -> f64 { a.length() }
+}
+
+impl Space for math.DVec3 {
+    fn zero() -> math.DVec3 { math.DVec3.ZERO }
+    fn add(a: math.DVec3, b: math.DVec3) -> math.DVec3 { a.add(b) }
+    fn sub(a: math.DVec3, b: math.DVec3) -> math.DVec3 { a.sub(b) }
+    fn scale(a: math.DVec3, s: f64) -> math.DVec3 { a.scale(s) }
+    fn norm(a: math.DVec3) -> f64 { a.length() }
+}
+
+impl Space for math.Vec2 {
+    fn zero() -> math.Vec2 { math.Vec2.ZERO }
+    fn add(a: math.Vec2, b: math.Vec2) -> math.Vec2 { a.add(b) }
+    fn sub(a: math.Vec2, b: math.Vec2) -> math.Vec2 { a.sub(b) }
+    fn scale(a: math.Vec2, s: f64) -> math.Vec2 { a.scale(s.to_f32()) }
+    fn norm(a: math.Vec2) -> f64 { a.length().to_f64() }
+}
+
+impl Space for math.Vec3 {
+    fn zero() -> math.Vec3 { math.Vec3.ZERO }
+    fn add(a: math.Vec3, b: math.Vec3) -> math.Vec3 { a.add(b) }
+    fn sub(a: math.Vec3, b: math.Vec3) -> math.Vec3 { a.sub(b) }
+    fn scale(a: math.Vec3, s: f64) -> math.Vec3 { a.scale(s.to_f32()) }
+    fn norm(a: math.Vec3) -> f64 { a.length().to_f64() }
+}

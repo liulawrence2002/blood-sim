@@ -1,0 +1,126 @@
+/// Hermetic tests for `sim.Particle` and the symplectic mechanical steppers.
+namespace sim.tests
+
+priv fn harmonic_accel(t: f64, x: f64) -> f64 { -x }
+
+priv fn harmonic_field(t: f64, p: sim.Particle<f64>) -> sim.Particle<f64> {
+    p.derivative(harmonic_accel(t, p.pos))
+}
+
+priv fn damped_field(t: f64, p: sim.Particle<f64>) -> sim.Particle<f64> {
+    p.derivative(-p.pos - p.vel)
+}
+
+// Central force per unit mass: a = -x / |x|^3 (GM = 1).
+priv fn gravity_2d(t: f64, x: math.DVec2) -> math.DVec2 {
+    let r = x.length()
+    x.scale(-1.0 / (r * r * r))
+}
+
+test "particle is a space and derivative feeds rk4" {
+    let z: sim.Particle<f64> = sim.Space.zero()
+    assert z.pos == 0.0 && z.vel == 0.0
+    let a: sim.Particle<f64> = sim.Particle.new(2.0, 3.0)
+    let b: sim.Particle<f64> = sim.Particle.new(-1.0, 1.0)
+    let sum = a.add(b)
+    assert sum.pos == 1.0 && sum.vel == 4.0
+    let diff = a.sub(b)
+    assert diff.pos == 3.0 && diff.vel == 2.0
+    let scaled = a.scale(0.5)
+    assert scaled.pos == 1.0 && scaled.vel == 1.5
+    let five: sim.Particle<f64> = sim.Particle.new(3.0, 4.0)
+    assert near(five.norm(), 5.0, 1.0e-12)
+    let seven: sim.Particle<f64> = sim.Particle.at(7.0)
+    assert seven.vel == 0.0
+
+    // Harmonic oscillator x'' = -x: exact solution x = cos t from (1, 0).
+    let p: sim.Particle<f64> = sim.Particle.at(1.0)
+    let q = sim.rk4_step(harmonic_field, 0.0, p, 0.01)
+    assert near(q.pos, std.f64.cos(0.01), 1.0e-9)
+    assert near(q.vel, -std.f64.sin(0.01), 1.0e-9)
+}
+
+test "symplectic euler and velocity verlet keep oscillator energy bounded" {
+    // Semi-implicit Euler on x'' = -x gains a bounded amount of energy; explicit Euler
+    // would grow it exponentially. Step 2000 * 0.02 = 40 time units (~6.4 periods).
+    let e0 = 0.5
+    let p_euler = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
+        if i == 2000u64 { break p }
+        continue(i + 1u64, sim.symplectic_euler_step(harmonic_accel, i.to_f64() * 0.02, p, 0.02))
+    }
+    let e_euler = 0.5 * (p_euler.pos * p_euler.pos + p_euler.vel * p_euler.vel)
+    assert e_euler > e0
+    assert e_euler < 1.1 * e0
+
+    // Velocity Verlet with dt = 0.05 keeps the same energy within a small envelope.
+    let p_verlet = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
+        if i == 800u64 { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(harmonic_accel, i.to_f64() * 0.05, p, 0.05))
+    }
+    let e_verlet = 0.5 * (p_verlet.pos * p_verlet.pos + p_verlet.vel * p_verlet.vel)
+    assert near(e_verlet, e0, 0.02)
+}
+
+test "velocity verlet is time-reversible" {
+    let p0: sim.Particle<f64> = sim.Particle.new(1.0, 0.3)
+    let forward = loop (i: u64 = 0, p: sim.Particle<f64> = p0) {
+        if i == 100u64 { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(harmonic_accel, i.to_f64() * 0.03, p, 0.03))
+    }
+    let back = loop (i: u64 = 0, p: sim.Particle<f64> = forward) {
+        if i == 100u64 { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(harmonic_accel, (100.0 - i.to_f64()) * 0.03, p, -0.03))
+    }
+    assert near(back.pos, p0.pos, 1.0e-12)
+    assert near(back.vel, p0.vel, 1.0e-12)
+}
+
+test "kinetic energy and 3D projectile motion" {
+    let p = sim.Particle.new(math.DVec3.new(0.0, 0.0, 0.0), math.DVec3.new(3.0, 4.0, 0.0))
+    assert near(p.kinetic_energy(2.0), 25.0, 1.0e-12)
+
+    // Constant gravity in 3D: x(t) = v0 t + 0.5 g t^2 exactly (Verlet is exact here).
+    let g = math.DVec3.new(0.0, -9.81, 0.0)
+    let v0 = math.DVec3.new(5.0, 10.0, -2.0)
+    let start = sim.Particle.new(math.DVec3.ZERO, v0)
+    let q = loop (i: u64 = 0, q: sim.Particle<math.DVec3> = start) {
+        if i == 20u64 { break q }
+        continue(i + 1u64, sim.velocity_verlet_step({ _, _ => g }, i.to_f64() * 0.1, q, 0.1))
+    }
+    let t = 2.0
+    let expected_pos = v0.scale(t).add(g.scale(0.5 * t * t))
+    let expected_vel = v0.add(g.scale(t))
+    assert q.pos.distance(expected_pos) < 1.0e-9
+    assert q.vel.distance(expected_vel) < 1.0e-9
+}
+
+test "velocity verlet keeps a circular orbit on its energy shell" {
+    // v = 1 at r = 1 is the circular orbit for GM = 1; period is 2*pi.
+    let steps: u64 = 4000u64
+    let dt = std.f64.TAU / steps.to_f64()
+    let start = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let q = loop (i: u64 = 0, q: sim.Particle<math.DVec2> = start) {
+        if i == steps { break q }
+        continue(i + 1u64, sim.velocity_verlet_step(gravity_2d, i.to_f64() * dt, q, dt))
+    }
+    assert q.pos.distance(start.pos) < 1.0e-3
+    assert q.vel.distance(start.vel) < 1.0e-3
+    let energy = 0.5 * q.vel.dot(q.vel) - 1.0 / q.pos.length()
+    assert near(energy, -0.5, 1.0e-4)
+}
+
+test "rk4 advances a particle with velocity-dependent drag" {
+    // x'' = -x - x': x(t) = e^(-t/2) (cos(w t) + sin(w t) / (2 w)), w = sqrt(3) / 2.
+    let dt = 0.001
+    let p0: sim.Particle<f64> = sim.Particle.new(1.0, 0.0)
+    let p = loop (i: u64 = 0, p: sim.Particle<f64> = p0) {
+        if i == 1000u64 { break p }
+        continue(i + 1u64, sim.rk4_step(damped_field, i.to_f64() * dt, p, dt))
+    }
+    let w = std.f64.sqrt(3.0) / 2.0
+    let decay = std.f64.exp(-0.5)
+    let x_exact = decay * (std.f64.cos(w) + std.f64.sin(w) / (2.0 * w))
+    let v_exact = -decay * std.f64.sin(w) * 2.0 / std.f64.sqrt(3.0)
+    assert near(p.pos, x_exact, 1.0e-9)
+    assert near(p.vel, v_exact, 1.0e-9)
+}

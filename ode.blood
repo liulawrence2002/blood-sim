@@ -1,0 +1,32 @@
+/// Fixed-step integrators for first-order systems `y' = f(t, y)`.
+namespace sim
+
+/// One explicit Euler step. First order; cheap, but inaccurate and not energy-safe.
+pub fn euler_step<S: Space + Copy>(f: (f64, S) -> S, t: f64, y: S, dt: f64) -> S {
+    Space.add(y, Space.scale(f(t, y), dt))
+}
+
+/// One midpoint (second-order Runge-Kutta) step.
+pub fn midpoint_step<S: Space + Copy>(f: (f64, S) -> S, t: f64, y: S, dt: f64) -> S {
+    let h = 0.5 * dt
+    let k1 = f(t, y)
+    let k2 = f(t + h, Space.add(y, Space.scale(k1, h)))
+    Space.add(y, Space.scale(k2, dt))
+}
+
+/// One classical fourth-order Runge-Kutta step.
+///
+/// Four derivative evaluations per step; local error is `O(dt^5)`. Works for any `S: Space`,
+/// including `sim.Particle<S>`.
+pub fn rk4_step<S: Space + Copy>(f: (f64, S) -> S, t: f64, y: S, dt: f64) -> S {
+    let h = 0.5 * dt
+    let k1 = f(t, y)
+    let k2 = f(t + h, Space.add(y, Space.scale(k1, h)))
+    let k3 = f(t + h, Space.add(y, Space.scale(k2, h)))
+    let k4 = f(t + dt, Space.add(y, Space.scale(k3, dt)))
+    let sum = Space.add(
+        Space.add(k1, Space.scale(k2, 2.0)),
+        Space.add(Space.scale(k3, 2.0), k4),
+    )
+    Space.add(y, Space.scale(sum, dt / 6.0))
+}

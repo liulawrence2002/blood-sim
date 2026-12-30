@@ -1,0 +1,19 @@
+This is a Blood package (`package.blood` + `.blood` files): `sim`, continuous-time simulation.
+
+Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
+Run `blood check` and `blood test` after edits; run `blood lint` before finishing (both auto-sync disk).
+The package depends on first-party `math` (locked in `package.lock`, `blood pkg update` after a compiler bump).
+
+Layout:
+- `space.blood` — `Space` trait and impls for `f64`, `f32`, `math.DVec2/DVec3/Vec2/Vec3`.
+- `ode.blood` — fixed-step `euler_step`, `midpoint_step`, `rk4_step`.
+- `adaptive.blood` — Dormand-Prince 5(4): `Options`, `Step<S>`, `rk45_step`, `Report<S>`, `rk45`.
+- `mechanics.blood` — `Particle<S>` (a `Space`), `symplectic_euler_step`, `velocity_verlet_step`.
+- `*_tests.blood` — hermetic tests in `namespace sim.tests`; shared `near` lives in `ode_tests.blood`.
+
+Style notes:
+- Integrators are generic over `S: Space + Copy`; use method syntax on `Space` values
+  (`y.add(k.scale(dt))`) inside generic code.
+- Non-capturing named functions are the easiest derivative arguments; closures in call
+  argument position work when their parameter types are pinned by the surrounding call.
+- `Particle` and `Report`/`Step` loop state need `.clone()` when moved into a returned struct.

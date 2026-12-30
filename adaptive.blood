@@ -1,0 +1,199 @@
+/// Adaptive error-controlled integration: the Dormand-Prince 5(4) Runge-Kutta pair.
+namespace sim
+
+// Dormand-Prince 5(4) Butcher tableau (DOPRI5).
+priv const C2: f64 = 1.0 / 5.0
+priv const C3: f64 = 3.0 / 10.0
+priv const C4: f64 = 4.0 / 5.0
+priv const C5: f64 = 8.0 / 9.0
+
+priv const A21: f64 = 1.0 / 5.0
+priv const A31: f64 = 3.0 / 40.0
+priv const A32: f64 = 9.0 / 40.0
+priv const A41: f64 = 44.0 / 45.0
+priv const A42: f64 = -56.0 / 15.0
+priv const A43: f64 = 32.0 / 9.0
+priv const A51: f64 = 19372.0 / 6561.0
+priv const A52: f64 = -25360.0 / 2187.0
+priv const A53: f64 = 64448.0 / 6561.0
+priv const A54: f64 = -212.0 / 729.0
+priv const A61: f64 = 9017.0 / 3168.0
+priv const A62: f64 = -355.0 / 33.0
+priv const A63: f64 = 46732.0 / 5247.0
+priv const A64: f64 = 49.0 / 176.0
+priv const A65: f64 = -5103.0 / 18656.0
+
+// Fifth-order weights (also the fourth row of the 7-stage matrix).
+priv const B1: f64 = 35.0 / 384.0
+priv const B3: f64 = 500.0 / 1113.0
+priv const B4: f64 = 125.0 / 192.0
+priv const B5: f64 = -2187.0 / 6784.0
+priv const B6: f64 = 11.0 / 84.0
+
+// Difference between the fifth-order and embedded fourth-order weights.
+priv const E1: f64 = 71.0 / 57600.0
+priv const E3: f64 = -71.0 / 16695.0
+priv const E4: f64 = 71.0 / 1920.0
+priv const E5: f64 = -17253.0 / 339200.0
+priv const E6: f64 = 22.0 / 525.0
+priv const E7: f64 = -1.0 / 40.0
+
+priv const SAFETY: f64 = 0.9
+priv const MIN_FACTOR: f64 = 0.2
+priv const MAX_FACTOR: f64 = 5.0
+priv const ERROR_EXPONENT: f64 = -0.2
+
+/// True for finite floats: NaN and both infinities compare false.
+priv fn finite(x: f64) -> bool { x >= std.f64.MIN && x <= std.f64.MAX }
+
+/// Tolerances and limits for the adaptive Dormand-Prince stepper.
+@derive(Copy, Default)
+pub struct Options {
+    /// Relative error tolerance.
+    pub rtol: f64 = 1.0e-6
+    /// Absolute error tolerance (the floor of the allowed error).
+    pub atol: f64 = 1.0e-9
+    /// Largest step the driver may take; `0.0` means no cap beyond the interval itself.
+    /// Must be finite and non-negative for `rk45`.
+    pub dt_max: f64 = 0.0
+    /// Maximum number of attempted steps (accepted plus rejected) before `rk45` stops.
+    pub max_steps: u64 = 100_000
+}
+
+/// One Dormand-Prince 5(4) attempt.
+@derive(Copy)
+pub struct Step<S> {
+    /// The accepted-candidate state, computed with the fifth-order weights.
+    pub state: S
+    /// Scaled error estimate; `error <= 1.0` accepts the step.
+    pub error: f64
+    /// Step size suggested for the next attempt.
+    pub dt_next: f64
+}
+
+/// Whether the attempt is within tolerance.
+pub fn Step.accepted<S>(s: Step<S>) -> bool { s.error <= 1.0 }
+
+/// One Dormand-Prince 5(4) step of size `dt` from `(t, y)`.
+///
+/// Evaluates `f` seven times and returns the fifth-order state together with a scaled error
+/// estimate (Euclidean norm of the embedded error divided by `atol + rtol * max(|y|, |y5|)`).
+/// The caller decides whether to accept the step; `dt_next` is the suggested next size.
+/// Forward steps only: `dt` must be finite and `> 0.0`, `t` finite, and `rtol`/`atol` finite
+/// and positive (violations trap `requires_violation`).
+pub fn rk45_step<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    options: Options,
+) -> Step<S>
+    requires finite(t) && finite(dt) && dt > 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let k1 = f(t, y)
+
+    let s2 = y.add(k1.scale(dt * A21))
+    let k2 = f(t + dt * C2, s2)
+
+    let s3 = y.add(k1.scale(dt * A31).add(k2.scale(dt * A32)))
+    let k3 = f(t + dt * C3, s3)
+
+    let s4 = y.add(k1.scale(dt * A41).add(k2.scale(dt * A42)).add(k3.scale(dt * A43)))
+    let k4 = f(t + dt * C4, s4)
+
+    let s5 = y.add(
+        k1.scale(dt * A51).add(k2.scale(dt * A52)).add(k3.scale(dt * A53)).add(k4.scale(dt * A54)),
+    )
+    let k5 = f(t + dt * C5, s5)
+
+    let s6 = y.add(
+        k1.scale(dt * A61).add(k2.scale(dt * A62)).add(k3.scale(dt * A63)).add(k4.scale(dt * A64)).add(k5.scale(dt * A65)),
+    )
+    let k6 = f(t + dt, s6)
+
+    let state = y.add(k1.scale(dt * B1).add(k3.scale(dt * B3)).add(k4.scale(dt * B4)).add(k5.scale(dt * B5)).add(k6.scale(dt * B6)))
+    let k7 = f(t + dt, state)
+
+    let err = k1
+        .scale(dt * E1)
+        .add(k3.scale(dt * E3))
+        .add(k4.scale(dt * E4))
+        .add(k5.scale(dt * E5))
+        .add(k6.scale(dt * E6))
+        .add(k7.scale(dt * E7))
+
+    let scale = options.atol + options.rtol * std.f64.max(y.norm(), state.norm())
+    let error = err.norm() / scale
+
+    let factor = if error == 0.0 {
+        MAX_FACTOR
+    } else if error > 0.0 && std.f64.is_finite(error) {
+        std.f64.clamp(SAFETY * std.f64.pow(error, ERROR_EXPONENT), MIN_FACTOR, MAX_FACTOR)
+    } else {
+        MIN_FACTOR
+    }
+    Step { state, error, dt_next: dt * factor }
+}
+
+/// Final state of an adaptive `rk45` run.
+@derive(Copy)
+pub struct Report<S> {
+    /// State at `t` (at `t1` unless `exhausted`).
+    pub state: S
+    /// Time actually reached.
+    pub t: f64
+    /// Accepted steps.
+    pub steps: u64
+    /// Rejected attempts.
+    pub rejected: u64
+    /// Suggested next step size.
+    pub dt_next: f64
+    /// `true` if the run stopped before reaching `t1`: `max_steps` attempts were used, the
+    /// step shrank to no progress, or a non-finite derivative forced an endless shrink.
+    pub exhausted: bool
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` with adaptive Dormand-Prince 5(4).
+///
+/// Starts at `(t1 - t0) / 100` (capped by `options.dt_max`), accepts a step when its scaled
+/// error is at most `1.0`, and stops early with `exhausted = true` if `options.max_steps`
+/// attempts are used up or the step stalls. `t1 == t0` returns `y0` with zero steps.
+///
+/// Requires finite `t0`, `t1`, `rtol`, `atol` and `dt_max`, with `t1 >= t0`, `rtol > 0.0`,
+/// `atol > 0.0`, `dt_max >= 0.0` and `max_steps > 0` (violations trap `requires_violation`).
+/// If `f` returns NaN or infinity, every attempt is rejected, the step shrinks to a stall and
+/// the run returns `exhausted = true` without hanging.
+pub fn rk45<S: Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires t1 >= t0 && finite(t0) && finite(t1) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span <= 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
+    }
+    let cap = if options.dt_max > 0.0 { options.dt_max } else { span }
+    let initial = std.f64.min(span / 100.0, cap)
+
+    loop (t: f64 = t0, y: S = y0, dt: f64 = initial, steps: u64 = 0, rejected: u64 = 0) {
+        if t >= t1 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let remaining = t1 - t
+        let last = dt >= remaining
+        let h = if last { remaining } else { dt }
+        if h <= 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+        }
+        let attempt = rk45_step(f, t, y, h, options)
+        if attempt.error <= 1.0 {
+            let next_dt = if options.dt_max > 0.0 { std.f64.min(attempt.dt_next, options.dt_max) } else { attempt.dt_next }
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1)
+    }
+}

@@ -1,0 +1,11 @@
+/// `sim`: continuous-time simulation — ODE integrators and particle mechanics.
+/// Pure Blood, zero capabilities, zero FFI. Tests live in sibling `*_tests.blood` files.
+Package {
+    name: "sim"
+    version: "0.1.0"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "math", source: .Blood }
+    ]
+}
