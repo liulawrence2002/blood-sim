@@ -1,0 +1,122 @@
+/// Hermetic tests for dense-output event location and the terminal event driver.
+namespace sim.tests
+
+priv fn cannon_field(t: f64, s: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(s.y, -0.5)
+}
+
+priv fn ground_event(t: f64, s: math.DVec2) -> f64 { s.x }
+
+priv fn cos_event(t: f64, y: f64) -> f64 { std.f64.cos(t) }
+
+priv fn nan_event(t: f64, y: f64) -> f64 { std.f64.NAN }
+
+test "locate_event finds exp(t) = 1.2 on one dense step" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let step = sim.rk45_step(exp_field, 0.0, 1.0, 0.25, options)
+    let hit = sim.locate_event(step.dense, { _, y => y - 1.2 }, 0.0, 0.25, sim.EventOptions.default())
+    assert hit.is_some()
+    if hit is .Some(found) {
+        assert near(found.t, std.f64.ln(1.2), 1.0e-7)
+        assert near(found.state, 1.2, 1.0e-7)
+        assert near(found.g, 0.0, 1.0e-9)
+    }
+}
+
+test "locate_event returns None without a qualifying crossing" {
+    let options: sim.Options = sim.Options.default()
+    let step = sim.rk45_step(exp_field, 0.0, 1.0, 0.25, options)
+    let none = sim.locate_event(step.dense, { _, y => y + 1.0 }, 0.0, 0.25, sim.EventOptions.default())
+    assert none.is_none()
+}
+
+test "rk45_event stops at the terminal ground event of a projectile" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(0.0, 10.0)
+    let report = sim.rk45_event(cannon_field, ground_event, 0.0, start, 100.0, options, event_options)
+    assert report.found
+    assert !report.exhausted
+    assert near(report.t, 40.0, 1.0e-9)
+    assert near(report.state.x, 0.0, 1.0e-9)
+    assert near(report.state.y, -10.0, 1.0e-8)
+    assert near(report.g, 0.0, 1.0e-9)
+    assert report.steps > 0u64
+}
+
+test "event direction selects rising or falling crossings" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.05, ..sim.Options.default() }
+    let any = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions.default())
+    assert any.found
+    assert near(any.t, std.f64.PI * 0.5, 1.0e-8)
+
+    let falling = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    assert falling.found
+    assert near(falling.t, std.f64.PI * 0.5, 1.0e-8)
+
+    let rising = sim.rk45_event({ _, _ => 0.0 }, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() })
+    assert rising.found
+    assert near(rising.t, 3.0 * std.f64.PI * 0.5, 1.0e-8)
+}
+
+test "rk45_event without a crossing matches the final state" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report = sim.rk45_event(exp_field, { _, y => y + 1.0 }, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !report.found
+    assert !report.exhausted
+    assert report.t == 1.0
+    assert near(report.state, std.f64.E, 1.0e-9)
+    assert report.g > 2.0
+}
+
+test "an event already zero at t0 does not fire immediately" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report = sim.rk45_event(exp_field, { _, y => y - 1.0 }, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !report.found
+    assert report.t == 1.0
+    assert near(report.state, std.f64.E, 1.0e-9)
+}
+
+test "rk45_event reports the dense state at an oscillator crossing" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(1.0, 0.0)
+    let report = sim.rk45_event(oscillator_field, { _, s => s.x }, 0.0, start, 10.0, options, event_options)
+    assert report.found
+    assert near(report.t, std.f64.HALF_PI, 1.0e-8)
+    assert near(report.state.x, 0.0, 1.0e-8)
+    assert near(report.state.y, -1.0, 1.0e-8)
+    assert near(report.state.x * report.state.x + report.state.y * report.state.y, 1.0, 1.0e-8)
+}
+
+test "a non-finite event function never fires and does not hang" {
+    let options: sim.Options = sim.Options.default()
+    let report = sim.rk45_event(exp_field, nan_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !report.found
+    assert !report.exhausted
+    assert report.t == 1.0
+}
+
+test "a zero-length event run does not report a hit" {
+    let options: sim.Options = sim.Options.default()
+    let report = sim.rk45_event(exp_field, { _, y => y - 1.0 }, 1.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !report.found
+    assert !report.exhausted
+    assert report.steps == 0u64
+    assert report.t == 1.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn event_run_once() -> f64 {
+    let options: sim.Options = sim.Options.default()
+    let step = sim.rk45_step(exp_field, 0.0, 1.0, 1.0, options)
+    let hit = sim.locate_event(step.dense, { _, y => y - 2.0 }, 0.0, 1.0, sim.EventOptions.default())
+    let report = sim.rk45_event(cannon_field, ground_event, 0.0, math.DVec2.new(0.0, 10.0), 100.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    let t = if hit is .Some(h) { h.t } else { 0.0 }
+    t + report.t
+}
+
+test "event location and the event driver allocate nothing" {
+    let v = event_run_once()
+    assert v > 0.0
+}

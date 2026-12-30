@@ -1,5 +1,5 @@
 /// Adaptive error-controlled integration: the Dormand-Prince 5(4) Runge-Kutta pair,
-/// with FSAL reuse and quartic dense output.
+/// with FSAL reuse, quartic dense output and forward or backward time.
 namespace sim
 
 // Dormand-Prince 5(4) Butcher tableau (DOPRI5).
@@ -84,21 +84,25 @@ pub struct Options {
     pub rtol: f64 = 1.0e-6
     /// Absolute error tolerance (the floor of the allowed error).
     pub atol: f64 = 1.0e-9
-    /// Largest step the driver may take; `0.0` means no cap beyond the interval itself.
-    /// Must be finite and non-negative for `rk45`.
+    /// Largest step magnitude the driver may take; `0.0` means no cap beyond the interval
+    /// itself. Must be finite and non-negative.
     pub dt_max: f64 = 0.0
-    /// Suggested first step; `0.0` picks `(t1 - t0) / 100`. Capped by `dt_max`.
-    /// Must be finite and non-negative for `rk45`.
+    /// Suggested first step magnitude; `0.0` picks `|t1 - t0| / 100`, or one step over the
+    /// interval when that underflows below the resolution of `t0`. Capped by `dt_max`.
+    /// Must be finite and non-negative.
     pub dt0: f64 = 0.0
-    /// Maximum number of attempted steps (accepted plus rejected) before `rk45` stops.
+    /// Maximum number of attempted steps (accepted plus rejected) before the driver stops.
     pub max_steps: u64 = 100_000
 }
 
 /// Quartic dense-output interpolant over one Dormand-Prince step.
 ///
-/// For an accepted step of size `dt` starting at `(t0, y0)`, `eval(theta)` returns the
-/// interpolated state at `t0 + theta * dt`, for `theta` in `[0, 1]` (`[0, 0]` and `[1, 1]` are
-/// exact endpoints). The interpolation error is `O(dt^5)`; it is not a new integration step.
+/// For an attempt of signed width `dt` starting at `(t0, y0)`, `eval(theta)` returns the
+/// interpolated state at `t0 + theta * dt`. `theta = 0` returns the start state `y0`;
+/// `theta = 1` matches `Step.state` up to floating-point rounding (the polynomial grouping
+/// differs, so the two can differ by an ulp). Values of `theta` in `[0, 1]` interpolate
+/// (error `O(dt^5)` for a forward step); values outside extrapolate. The interpolant is
+/// valid for any attempt, accepted or rejected; it is not a new integration step.
 @derive(Copy)
 pub struct Dense<S> {
     y0: S
@@ -130,7 +134,7 @@ pub struct Step<S> {
     pub state: S
     /// Scaled error estimate: `<= 1.0` accepts the step.
     pub error: f64
-    /// Step size suggested for the next attempt.
+    /// Signed step size suggested for the next attempt.
     pub dt_next: f64
     /// Quartic interpolant over `[t, t + dt]` for this attempt.
     pub dense: Dense<S>
@@ -186,21 +190,29 @@ priv fn rk45_attempt<S: Space + Copy>(
     } else {
         MIN_FACTOR
     }
+    let raw_next = dt * factor
+    let dt_next = if finite(raw_next) {
+        raw_next
+    } else if dt > 0.0 {
+        std.f64.MAX
+    } else {
+        -std.f64.MAX
+    }
     Step {
         state,
         error,
-        dt_next: dt * factor,
+        dt_next,
         dense: Dense { y0: y.clone(), k1, k3, k4, k5, k6, k7, dt },
     }
 }
 
-/// One Dormand-Prince 5(4) step of size `dt` from `(t, y)`.
+/// One Dormand-Prince 5(4) step of signed size `dt` from `(t, y)`.
 ///
 /// Calls `f` seven times and returns the fifth-order state together with a component-wise
-/// scaled error estimate (`Space.scaled_error`; `<= 1.0` accepts), a suggested next step size
-/// and the quartic dense-output interpolant. The caller decides whether to accept the step.
-/// Forward steps only: `dt` must be finite and `> 0.0`, `t` finite, and `rtol`/`atol` finite
-/// and positive (violations trap `requires_violation`).
+/// scaled error estimate (`Space.scaled_error`; `<= 1.0` accepts), a suggested signed next
+/// step size and the quartic dense-output interpolant. Positive `dt` steps forward in time,
+/// negative `dt` backward. `dt` must be finite and nonzero, `t` finite, and `rtol`/`atol`
+/// finite and positive (violations trap `requires_violation`).
 pub fn rk45_step<S: Space + Copy>(
     f: (f64, S) -> S,
     t: f64,
@@ -208,10 +220,40 @@ pub fn rk45_step<S: Space + Copy>(
     dt: f64,
     options: Options,
 ) -> Step<S>
-    requires finite(t) && finite(dt) && dt > 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
 {
     let k1 = f(t, y)
     rk45_attempt(f, t, y, dt, k1, options)
+}
+
+/// The signed first step magnitude for a run from `t0` to `t1`.
+priv fn first_step(options: Options, t0: f64, t1: f64) -> f64 {
+    let span = t1 - t0
+    let sgn = if span >= 0.0 { 1.0 } else { -1.0 }
+    let total = std.f64.abs(span)
+    let cap = if options.dt_max > 0.0 { std.f64.min(options.dt_max, total) } else { total }
+    let magnitude = if options.dt0 > 0.0 {
+        std.f64.min(options.dt0, cap)
+    } else {
+        let auto_raw = total / 100.0
+        // When span/100 is zero or below the ulp of t0, one whole-interval step is the
+        // smallest useful choice; otherwise the step could never make progress.
+        if auto_raw > 0.0 && t0 + sgn * auto_raw != t0 && auto_raw < total {
+            auto_raw
+        } else {
+            cap
+        }
+    }
+    sgn * magnitude
+}
+
+/// Caps a signed step suggestion by `dt_max` while keeping its direction.
+priv fn cap_step(next: f64, options: Options, sgn: f64) -> f64 {
+    if options.dt_max > 0.0 {
+        std.f64.min(std.f64.abs(next), options.dt_max) * sgn
+    } else {
+        next
+    }
 }
 
 /// Final state of an adaptive `rk45` run.
@@ -225,57 +267,57 @@ pub struct Report<S> {
     pub steps: u64
     /// Rejected attempts.
     pub rejected: u64
-    /// Suggested next step size.
+    /// Signed step size suggested for the next attempt.
     pub dt_next: f64
     /// `true` if the run stopped before reaching `t1`: `max_steps` attempts were used, the
     /// step shrank to no progress, or a non-finite derivative forced an endless shrink.
     pub exhausted: bool
 }
 
-/// Integrate `y' = f(t, y)` from `t0` to `t1` with adaptive Dormand-Prince 5(4).
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with adaptive
+/// Dormand-Prince 5(4).
 ///
-/// The first step is `options.dt0` when positive, otherwise `(t1 - t0) / 100`, capped by
-/// `options.dt_max`. A step is accepted when its scaled error is at most `1.0`; accepted steps
-/// reuse the last derivative evaluation as the next first stage (FSAL), so after the initial
-/// evaluation each accepted step costs six new calls to `f`. Stops early with
+/// The first step magnitude is `options.dt0` when positive, otherwise `|t1 - t0| / 100`
+/// (falling back to the whole interval when that cannot advance `t0`), capped by
+/// `options.dt_max`. A step is accepted when its scaled error is at most `1.0`; accepted
+/// steps reuse the last derivative evaluation as the next first stage (FSAL), so after the
+/// initial evaluation each accepted step costs six new calls to `f`. Stops early with
 /// `exhausted = true` if `options.max_steps` attempts are used up or the step stalls.
-/// `t1 == t0` returns `y0` with zero steps and does not call `f`.
+/// `t1 == t0` returns `y0` with zero steps and does not call `f`. For `t1 < t0` the driver
+/// steps backward with negative step sizes; `dt_next` in the report is signed accordingly.
 ///
-/// Requires finite `t0`, `t1`, `rtol`, `atol`, `dt_max` and `dt0`, with `t1 >= t0`, `rtol > 0.0`,
-/// `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0` (violations trap
-/// `requires_violation`). If `f` returns NaN or infinity, every attempt is rejected, the step
-/// shrinks to a stall and the run returns `exhausted = true` without hanging.
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0`
+/// (violations trap `requires_violation`). If `f` returns NaN or infinity, every attempt
+/// is rejected, the step shrinks to a stall and the run returns `exhausted = true` without
+/// hanging (at the last accepted state if `f` went non-finite mid-run).
 pub fn rk45<S: Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
-    requires t1 >= t0 && finite(t0) && finite(t1) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
 {
     let span = t1 - t0
-    if span <= 0.0 {
+    if span == 0.0 {
         return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
     }
-    let cap = if options.dt_max > 0.0 { options.dt_max } else { span }
-    let initial = if options.dt0 > 0.0 {
-        std.f64.min(options.dt0, cap)
-    } else {
-        std.f64.min(span / 100.0, cap)
-    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
     let k0 = f(t0, y0)
 
-    loop (t: f64 = t0, y: S = y0, dt: f64 = initial, steps: u64 = 0, rejected: u64 = 0, k1: S = k0) {
-        if t >= t1 {
+    loop (t: f64 = t0, y: S = y0, dt: f64 = first_step(options, t0, t1), steps: u64 = 0, rejected: u64 = 0, k1: S = k0) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
             break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
         }
         if steps + rejected >= options.max_steps {
             break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
         }
         let remaining = t1 - t
-        let last = dt >= remaining
+        let last = std.f64.abs(dt) >= left
         let h = if last { remaining } else { dt }
-        if h <= 0.0 || (!last && t + h == t) {
+        if h == 0.0 || (!last && t + h == t) {
             break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
         }
         let attempt = rk45_attempt(f, t, y, h, k1, options)
         if attempt.error <= 1.0 {
-            let next_dt = if options.dt_max > 0.0 { std.f64.min(attempt.dt_next, options.dt_max) } else { attempt.dt_next }
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
             if last {
                 break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
             }

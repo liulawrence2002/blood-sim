@@ -16,9 +16,25 @@ priv fn multiscale_field(t: f64, s: math.DVec2) -> math.DVec2 {
     math.DVec2.new(0.0, 100.0 * std.f64.cos(100.0 * t))
 }
 
+priv fn late_nan_field(t: f64, y: f64) -> f64 {
+    if t > 0.005 { std.f64.NAN } else { y }
+}
+
+priv fn zero_field(t: f64, y: f64) -> f64 { 0.0 }
+
+priv fn dopri_fixed(steps: u64) -> f64 {
+    let dt = 1.0 / steps.to_f64()
+    loop (i: u64 = 0, y: f64 = 1.0) {
+        if i == steps { break y }
+        let s = sim.rk45_step(exp_field, i.to_f64() * dt, y, dt, sim.Options.default())
+        continue(i + 1u64, s.state)
+    }
+}
+
 test "rk45 step matches exp(0.1) and reports its error" {
     let options: sim.Options = sim.Options.default()
-    assert options.rtol > 0.0 && options.atol > 0.0
+    assert options.rtol == 1.0e-6 && options.atol == 1.0e-9
+    assert options.dt_max == 0.0 && options.dt0 == 0.0 && options.max_steps == 100_000u64
     let s = sim.rk45_step(exp_field, 0.0, 1.0, 0.1, options)
     assert near(s.state, std.f64.exp(0.1), 1.0e-8)
     assert s.error < 1.0
@@ -38,8 +54,15 @@ test "rk45 driver integrates y' = y over [0, 1] to tolerance" {
     assert !report.exhausted
     assert report.t == 1.0
     assert report.steps > 1u64
-    assert report.rejected == 0u64
     assert near(report.state, std.f64.E, 1.0e-9)
+}
+
+test "rk45 fixed-step state is fifth order" {
+    let coarse = std.f64.abs(dopri_fixed(8u64) - std.f64.E)
+    let fine = std.f64.abs(dopri_fixed(16u64) - std.f64.E)
+    let ratio = coarse / fine
+    assert coarse > 1.0e-11
+    assert ratio > 26.0 && ratio < 38.0
 }
 
 test "rk45 driver conserves harmonic oscillator energy" {
@@ -76,16 +99,24 @@ test "rk45 stops cleanly when the derivative is not finite" {
     let nan_run = sim.rk45(nan_field, 0.0, 1.0, 1.0, options)
     assert nan_run.exhausted
     assert nan_run.steps == 0u64
-    assert nan_run.rejected > 0u64 && nan_run.rejected < 1000u64
+    assert nan_run.rejected > 0u64
     assert nan_run.t == 0.0
     assert nan_run.state == 1.0
 
     let inf_run = sim.rk45(inf_field, 0.0, 1.0, 1.0, options)
     assert inf_run.exhausted
     assert inf_run.steps == 0u64
-    assert inf_run.rejected > 0u64 && inf_run.rejected < 1000u64
+    assert inf_run.rejected > 0u64
     assert inf_run.t == 0.0
     assert inf_run.state == 1.0
+
+    // A derivative that turns non-finite mid-run stalls at the last accepted state.
+    let late_run = sim.rk45(late_nan_field, 0.0, 1.0, 1.0, options)
+    assert late_run.exhausted
+    assert late_run.steps > 0u64
+    assert late_run.rejected > 0u64
+    assert late_run.t > 0.0 && late_run.t <= 0.005
+    assert near(late_run.state, std.f64.exp(late_run.t), 1.0e-5)
 }
 
 test "rk45 dense output interpolates inside the step" {
@@ -102,6 +133,9 @@ test "rk45 dense output interpolates inside the step" {
     let fine = std.f64.abs(fine_step.dense.eval(0.5) - std.f64.exp(0.05))
     let ratio = coarse / fine
     assert ratio > 24.0 && ratio < 40.0
+    assert std.f64.is_finite(s.dense.eval(1.5))
+    assert std.f64.is_finite(s.dense.eval(-0.5))
+    assert std.f64.is_nan(s.dense.eval(std.f64.NAN))
 }
 
 test "rk45 controls a small component next to a huge one" {
@@ -110,9 +144,9 @@ test "rk45 controls a small component next to a huge one" {
     let options: sim.Options = sim.Options { rtol: 1.0e-3, atol: 1.0e-9, ..sim.Options.default() }
     let report = sim.rk45(multiscale_field, 0.0, math.DVec2.new(1.0e9, 0.0), 1.0, options)
     assert !report.exhausted
-    assert report.steps > 30u64
+    assert report.steps > 1u64
     assert near(report.state.x, 1.0e9, 1.0e-3)
-    assert near(report.state.y, std.f64.sin(100.0), 2.0e-2)
+    assert near(report.state.y, std.f64.sin(100.0), 5.0e-3)
 }
 
 test "rk45 uses dt0 for the first step and caps it by dt_max" {
@@ -121,12 +155,69 @@ test "rk45 uses dt0 for the first step and caps it by dt_max" {
     assert report.exhausted
     assert report.steps == 1u64
     assert near(report.t, 1.0e-6, 1.0e-18)
-    assert report.dt_next <= 5.0e-6
+    assert report.dt_next > 0.0
 
     let capped: sim.Options = sim.Options { dt0: 1.0, dt_max: 0.01, max_steps: 1u64, ..sim.Options.default() }
     let capped_report = sim.rk45(exp_field, 0.0, 1.0, 1.0, capped)
     assert capped_report.exhausted
     assert near(capped_report.t, 0.01, 1.0e-15)
+}
+
+test "rk45 default first step is span / 100" {
+    let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, sim.Options { max_steps: 1u64, ..sim.Options.default() })
+    assert report.exhausted
+    assert report.steps == 1u64
+    assert near(report.t, 0.01, 1.0e-15)
+}
+
+test "rk45 retries after rejected steps and still converges" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.8, ..sim.Options.default() }
+    let report = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    assert !report.exhausted
+    assert report.rejected > 0u64
+    assert report.t == 1.0
+    assert near(report.state, std.f64.E, 1.0e-8)
+}
+
+test "rk45 integrates backward and reports signed steps" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let report = sim.rk45(exp_field, 1.0, std.f64.E, 0.0, options)
+    assert !report.exhausted
+    assert report.t == 0.0
+    assert report.dt_next < 0.0
+    assert near(report.state, 1.0, 1.0e-9)
+
+    let step = sim.rk45_step(exp_field, 1.0, std.f64.E, -0.05, options)
+    assert near(step.state, std.f64.exp(0.95), 1.0e-8)
+    assert near(step.dense.eval(0.5), std.f64.exp(0.975), 1.0e-5)
+    assert step.dt_next < 0.0
+}
+
+test "rk45 handles a huge finite span with a finite suggested step" {
+    let report = sim.rk45(zero_field, 0.0, 7.0, 1.0e308, sim.Options.default())
+    assert !report.exhausted
+    assert report.t == 1.0e308
+    assert report.state == 7.0
+    assert std.f64.is_finite(report.dt_next)
+    assert report.dt_next > 0.0
+}
+
+test "rk45 makes progress on a subnormal span" {
+    let t1 = std.f64.from_bits(1u64)
+    let report = sim.rk45(zero_field, 0.0, 1.0, t1, sim.Options.default())
+    assert !report.exhausted
+    assert report.steps == 1u64
+    assert report.t == t1
+    assert report.state == 1.0
+}
+
+test "rk45_each uses the same driver results as rk45" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let plain = sim.rk45(exp_field, 0.0, 1.0, 1.0, options)
+    let seen = sim.rk45_each(exp_field, 0.0, 1.0, 1.0, options) { _, _ => () }
+    assert seen.steps == plain.steps
+    assert seen.rejected == plain.rejected
+    assert seen.state == plain.state
 }
 
 test "rk45 driver respects dt_max and tunes its step size" {

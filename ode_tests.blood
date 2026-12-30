@@ -129,6 +129,14 @@ test "scaled_error weights each component and field on its own scale" {
 
     let s_err: f32 = 0.25f32
     assert near(s_err.scaled_error(0.0f32, 0.0f32, 1.0, 0.5), 0.5, 1.0e-12)
+
+    let e3 = math.DVec3.new(0.3, 0.0, 0.0)
+    let z3 = math.DVec3.ZERO
+    assert near(e3.scaled_error(z3, z3, 0.0, 1.0), 0.3 / std.f64.sqrt(3.0), 1.0e-15)
+    let c: f32 = 0.3f32
+    let ev3 = math.Vec3.new(0.3, 0.0, 0.0)
+    let zv3 = math.Vec3.ZERO
+    assert near(ev3.scaled_error(zv3, zv3, 0.0, 1.0), c.to_f64() / std.f64.sqrt(3.0), 1.0e-15)
 }
 
 @budget(max_heap_allocs: 0)
@@ -139,9 +147,12 @@ priv fn step_once_fixed() -> f64 {
     let c = sim.yoshida4_step(harmonic_accel, 0.0, p, 0.01)
     let d = sim.symplectic_euler_step(harmonic_accel, 0.0, p, 0.01)
     let h = p.hermite(a, 0.01, 0.5)
+    let e1 = sim.euler_step(exp_field, 0.0, 1.0, 0.01)
+    let e2 = sim.midpoint_step(exp_field, 0.0, 1.0, 0.01)
     let step = sim.rk45_step(exp_field, 0.0, 1.0, 0.1, sim.Options.default())
-    let e = step.dense.eval(0.5)
-    a.pos + h.pos + b.pos + c.pos + d.pos + e
+    let e3 = step.dense.eval(0.5)
+    let driver = sim.rk45(oscillator_field, 0.0, math.DVec2.new(1.0, 0.0), 1.0, sim.Options.default())
+    a.pos + h.pos + b.pos + c.pos + d.pos + e1 + e2 + e3 + driver.state.x
 }
 
 test "fixed, adaptive and interpolating steps allocate nothing" {

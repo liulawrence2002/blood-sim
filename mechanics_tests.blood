@@ -26,6 +26,46 @@ priv fn oscillator_error_yoshida(steps: u64, t_end: f64) -> f64 {
     std.f64.abs(p.pos - std.f64.cos(t_end))
 }
 
+// Forced oscillator x'' = -x + 0.3 sin(2t), x(0) = 1, v(0) = 0.
+// Exact solution: x(t) = cos t + 0.2 sin t - 0.1 sin(2t).
+priv fn forced_accel(t: f64, x: f64) -> f64 { -x + 0.3 * std.f64.sin(2.0 * t) }
+
+priv fn forced_exact(t: f64) -> f64 {
+    std.f64.cos(t) + 0.2 * std.f64.sin(t) - 0.1 * std.f64.sin(2.0 * t)
+}
+
+// method: 0 = symplectic Euler, 1 = velocity Verlet, 2 = Yoshida 4.
+priv fn forced_error(method: u8, steps: u64) -> f64 {
+    let t_end = 2.0
+    let dt = t_end / steps.to_f64()
+    let p = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
+        if i == steps { break p }
+        let t = i.to_f64() * dt
+        let next = if method == 0u8 {
+            sim.symplectic_euler_step(forced_accel, t, p, dt)
+        } else if method == 1u8 {
+            sim.velocity_verlet_step(forced_accel, t, p, dt)
+        } else {
+            sim.yoshida4_step(forced_accel, t, p, dt)
+        }
+        continue(i + 1u64, next)
+    }
+    std.f64.abs(p.pos - forced_exact(t_end))
+}
+
+priv fn hermite_errors(h: f64, u: f64) -> (f64, f64) {
+    let p0 = sim.Particle.new(math.DVec3.new(1.0, 0.0, 0.0), math.DVec3.new(0.0, 1.0, 0.0))
+    let p1 = sim.Particle.new(
+        math.DVec3.new(std.f64.cos(h), std.f64.sin(h), 0.0),
+        math.DVec3.new(-std.f64.sin(h), std.f64.cos(h), 0.0),
+    )
+    let t = u * h
+    let expected_pos = math.DVec3.new(std.f64.cos(t), std.f64.sin(t), 0.0)
+    let expected_vel = math.DVec3.new(-std.f64.sin(t), std.f64.cos(t), 0.0)
+    let p = p0.hermite(p1, h, u)
+    (p.pos.distance(expected_pos), p.vel.distance(expected_vel))
+}
+
 test "particle is a space and derivative feeds rk4" {
     let z: sim.Particle<f64> = sim.Space.zero()
     assert z.pos == 0.0 && z.vel == 0.0
@@ -50,24 +90,44 @@ test "particle is a space and derivative feeds rk4" {
 }
 
 test "symplectic euler and velocity verlet keep oscillator energy bounded" {
-    // Semi-implicit Euler on x'' = -x gains a bounded amount of energy; explicit Euler
-    // would grow it exponentially. Step 2000 * 0.02 = 40 time units (~6.4 periods).
-    let e0 = 0.5
-    let p_euler = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
-        if i == 2000u64 { break p }
-        continue(i + 1u64, sim.symplectic_euler_step(harmonic_accel, i.to_f64() * 0.02, p, 0.02))
+    // Semi-implicit Euler on x'' = -x oscillates around the initial energy; explicit Euler
+    // would grow it exponentially. Step 2000 * 0.02 = 40 time units (~6.4 periods) while
+    // tracking the worst deviation over the whole run (not one phase).
+    let worst_euler = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0), worst: f64 = 0.0) {
+        if i == 2000u64 { break worst }
+        let next = sim.symplectic_euler_step(harmonic_accel, i.to_f64() * 0.02, p, 0.02)
+        let dev = std.f64.abs(0.5 * (next.pos * next.pos + next.vel * next.vel) - 0.5)
+        let w = if dev > worst { dev } else { worst }
+        continue(i + 1u64, next, w)
     }
-    let e_euler = 0.5 * (p_euler.pos * p_euler.pos + p_euler.vel * p_euler.vel)
-    assert e_euler > e0
-    assert e_euler < 1.1 * e0
+    assert worst_euler > 1.0e-3 && worst_euler < 2.0e-2
 
-    // Velocity Verlet with dt = 0.05 keeps the same energy within a small envelope.
-    let p_verlet = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
-        if i == 800u64 { break p }
-        continue(i + 1u64, sim.velocity_verlet_step(harmonic_accel, i.to_f64() * 0.05, p, 0.05))
+    // Velocity Verlet with dt = 0.05 keeps the same energy within a much smaller envelope.
+    let worst_verlet = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0), worst: f64 = 0.0) {
+        if i == 800u64 { break worst }
+        let next = sim.velocity_verlet_step(harmonic_accel, i.to_f64() * 0.05, p, 0.05)
+        let dev = std.f64.abs(0.5 * (next.pos * next.pos + next.vel * next.vel) - 0.5)
+        let w = if dev > worst { dev } else { worst }
+        continue(i + 1u64, next, w)
     }
-    let e_verlet = 0.5 * (p_verlet.pos * p_verlet.pos + p_verlet.vel * p_verlet.vel)
-    assert near(e_verlet, e0, 0.02)
+    assert worst_verlet > 1.0e-5 && worst_verlet < 2.0e-3
+}
+
+test "symplectic steppers converge at their expected order under time-dependent forcing" {
+    let e1 = forced_error(0u8, 80u64)
+    let e2 = forced_error(0u8, 160u64)
+    let r_euler = e1 / e2
+    assert r_euler > 1.8 && r_euler < 2.2
+
+    let v1 = forced_error(1u8, 40u64)
+    let v2 = forced_error(1u8, 80u64)
+    let r_verlet = v1 / v2
+    assert r_verlet > 3.6 && r_verlet < 4.4
+
+    let y1 = forced_error(2u8, 40u64)
+    let y2 = forced_error(2u8, 80u64)
+    let r_yoshida = y1 / y2
+    assert r_yoshida > 13.0 && r_yoshida < 19.0
 }
 
 test "velocity verlet is time-reversible" {
@@ -126,21 +186,54 @@ test "yoshida4 is fourth order on the harmonic oscillator" {
 }
 
 test "yoshida4 conserves oscillator energy better than verlet" {
+    // Track the worst energy deviation over 500 steps (50 time units, ~8 periods).
     let steps = 500u64
     let dt = 0.1
-    let pv = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
-        if i == steps { break p }
-        continue(i + 1u64, sim.velocity_verlet_step(harmonic_accel, i.to_f64() * dt, p, dt))
+    let worst_verlet = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0), worst: f64 = 0.0) {
+        if i == steps { break worst }
+        let next = sim.velocity_verlet_step(harmonic_accel, i.to_f64() * dt, p, dt)
+        let dev = std.f64.abs(0.5 * (next.pos * next.pos + next.vel * next.vel) - 0.5)
+        let w = if dev > worst { dev } else { worst }
+        continue(i + 1u64, next, w)
     }
-    let py = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0)) {
-        if i == steps { break p }
-        continue(i + 1u64, sim.yoshida4_step(harmonic_accel, i.to_f64() * dt, p, dt))
+    let worst_yoshida = loop (i: u64 = 0, p: sim.Particle<f64> = sim.Particle.at(1.0), worst: f64 = 0.0) {
+        if i == steps { break worst }
+        let next = sim.yoshida4_step(harmonic_accel, i.to_f64() * dt, p, dt)
+        let dev = std.f64.abs(0.5 * (next.pos * next.pos + next.vel * next.vel) - 0.5)
+        let w = if dev > worst { dev } else { worst }
+        continue(i + 1u64, next, w)
     }
-    let e0 = 0.5
-    let ev = std.f64.abs(0.5 * (pv.pos * pv.pos + pv.vel * pv.vel) - e0)
-    let ey = std.f64.abs(0.5 * (py.pos * py.pos + py.vel * py.vel) - e0)
-    assert ev > 1.0e-6
-    assert ey < ev / 10.0
+    assert worst_verlet > 1.0e-4
+    assert worst_yoshida > 0.0
+    assert worst_yoshida < worst_verlet / 10.0
+}
+
+test "verlet and yoshida4 are time-reversible under time-dependent forcing" {
+    let p0: sim.Particle<f64> = sim.Particle.new(1.0, 0.25)
+    let dt = 0.02
+    let n = 100u64
+
+    let vf = loop (i: u64 = 0, p: sim.Particle<f64> = p0) {
+        if i == n { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(forced_accel, i.to_f64() * dt, p, dt))
+    }
+    let vb = loop (i: u64 = 0, p: sim.Particle<f64> = vf) {
+        if i == n { break p }
+        continue(i + 1u64, sim.velocity_verlet_step(forced_accel, (n.to_f64() - i.to_f64()) * dt, p, -dt))
+    }
+    assert near(vb.pos, p0.pos, 1.0e-12)
+    assert near(vb.vel, p0.vel, 1.0e-12)
+
+    let yf = loop (i: u64 = 0, p: sim.Particle<f64> = p0) {
+        if i == n { break p }
+        continue(i + 1u64, sim.yoshida4_step(forced_accel, i.to_f64() * dt, p, dt))
+    }
+    let yb = loop (i: u64 = 0, p: sim.Particle<f64> = yf) {
+        if i == n { break p }
+        continue(i + 1u64, sim.yoshida4_step(forced_accel, (n.to_f64() - i.to_f64()) * dt, p, -dt))
+    }
+    assert near(yb.pos, p0.pos, 1.0e-12)
+    assert near(yb.vel, p0.vel, 1.0e-12)
 }
 
 test "yoshida4 is time-reversible" {
@@ -173,6 +266,42 @@ test "particle hermite interpolation is exact for polynomial motion" {
     }
     assert near(p0.hermite(p1, h, 0.0).pos, p0.pos, 1.0e-15)
     assert near(p0.hermite(p1, h, 1.0).vel, p1.vel, 1.0e-15)
+}
+
+test "hermite position is fourth order and velocity third order off center" {
+    let pos_ratio = hermite_errors(0.2, 0.25).0 / hermite_errors(0.1, 0.25).0
+    assert pos_ratio > 13.5 && pos_ratio < 18.5
+    let vel_ratio = hermite_errors(0.2, 0.25).1 / hermite_errors(0.1, 0.25).1
+    assert vel_ratio > 6.8 && vel_ratio < 9.2
+}
+
+test "particle hermite extrapolates with negative dt and outside [0, 1]" {
+    let h = -0.5
+    let p0: sim.Particle<f64> = sim.Particle.new(0.0, 1.0)
+    let p1: sim.Particle<f64> = sim.Particle.new(h, 1.0) // x = v t under constant velocity
+    let mid = p0.hermite(p1, h, 0.5)
+    assert near(mid.pos, -0.25, 1.0e-15)
+    assert near(mid.vel, 1.0, 1.0e-15)
+    let extra = p0.hermite(p1, h, 2.0)
+    assert near(extra.pos, -1.0, 1.0e-15)
+    assert near(extra.vel, 1.0, 1.0e-15)
+}
+
+test "particle states work with midpoint, rk45 and the scaled error max" {
+    let p: sim.Particle<f64> = sim.Particle.at(1.0)
+    let q = sim.midpoint_step(harmonic_field, 0.0, p, 0.01)
+    assert near(q.pos, std.f64.cos(0.01), 1.0e-6)
+    assert near(q.vel, -std.f64.sin(0.01), 1.0e-6)
+
+    let report = sim.rk45(harmonic_field, 0.0, p, 1.0, sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() })
+    assert !report.exhausted
+    assert near(report.state.pos, std.f64.cos(1.0), 1.0e-7)
+    assert near(report.state.vel, -std.f64.sin(1.0), 1.0e-7)
+
+    // Particle scaled_error is max(position measure, velocity measure), not RMS.
+    let e: sim.Particle<f64> = sim.Particle.new(10.0, 2.0)
+    let z: sim.Particle<f64> = sim.Particle.at(0.0)
+    assert near(e.scaled_error(z, z, 0.0, 1.0), 10.0, 1.0e-12)
 }
 
 test "particle hermite interpolates a 3D oscillator smoothly" {

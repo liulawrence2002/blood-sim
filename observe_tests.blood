@@ -1,0 +1,70 @@
+/// Hermetic tests for the accepted-step observer.
+namespace sim.tests
+
+test "rk45_each records a trajectory in a caller-owned Vec" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let start = math.DVec2.new(1.0, 0.0)
+    let times: Vec<f64> = []
+    let states: Vec<math.DVec2> = []
+    let report = sim.rk45_each(oscillator_field, 0.0, start, 1.0, options) { t, s =>
+        times.push(t)
+        states.push(s)
+    }
+    assert !report.exhausted
+    assert times.len() == report.steps + 1u64
+    assert states.len() == times.len()
+    assert times[0] == 0.0
+    assert times[times.len() - 1u64] == 1.0
+    assert near(states[states.len() - 1u64].x, report.state.x, 1.0e-15)
+    for i in 0..times.len() {
+        let energy = states[i].x * states[i].x + states[i].y * states[i].y
+        assert near(energy, 1.0, 1.0e-6)
+    }
+}
+
+test "rk45_each records a backward trajectory" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let times: Vec<f64> = []
+    let values: Vec<f64> = []
+    let report = sim.rk45_each(exp_field, 1.0, std.f64.E, 0.0, options) { t, y =>
+        times.push(t)
+        values.push(y)
+    }
+    assert !report.exhausted
+    assert report.t == 0.0
+    assert near(report.state, 1.0, 1.0e-7)
+    assert times.len() == report.steps + 1u64
+    assert times[0] == 1.0
+    assert times[times.len() - 1u64] == 0.0
+    for i in 0..times.len() {
+        if i + 1u64 < times.len() {
+            assert times[i] >= times[i + 1u64]
+        }
+        assert near(values[i], std.f64.exp(times[i]), 1.0e-6)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn observe_run_once() -> f64 {
+    let options: sim.Options = sim.Options.default()
+    let start = math.DVec2.new(1.0, 0.0)
+    let report = sim.rk45_each(oscillator_field, 0.0, start, 1.0, options) { _, _ => () }
+    report.state.x
+}
+
+test "rk45_each allocates nothing with a no-op observer" {
+    assert observe_run_once() != 0.0
+}
+
+test "rk45_each calls the observer once for a zero-length run" {
+    let options: sim.Options = sim.Options.default()
+    let seen: Vec<f64> = []
+    let report = sim.rk45_each(exp_field, 1.0, 3.0, 1.0, options) { t, _ =>
+        seen.push(t)
+    }
+    assert !report.exhausted
+    assert report.steps == 0u64
+    assert report.state == 3.0
+    assert seen.len() == 1u64
+    assert seen[0] == 1.0
+}

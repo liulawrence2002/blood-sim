@@ -8,7 +8,9 @@ namespace sim
 /// those steppers expect.
 @derive(Copy)
 pub struct Particle<S> {
+    /// Position in state space `S`.
     pub pos: S
+    /// Velocity (time derivative of `pos`).
     pub vel: S
 }
 
@@ -121,9 +123,10 @@ pub fn Particle.derivative<S: Space + Copy>(p: Particle<S>, acc: S) -> Particle<
 /// Cubic Hermite interpolant between consecutive states `p0` (at `t0`) and `p1` (at `t0 + dt`),
 /// evaluated at `u` in `[0, 1]` (`u = 0` gives `p0`, `u = 1` gives `p1`).
 ///
-/// Uses position and velocity at both ends, so it is exact for constant acceleration and
-/// fourth-order accurate for smooth motion. `dt` must be nonzero; values of `u` outside
-/// `[0, 1]` extrapolate.
+/// Uses position and velocity at both ends, so it is exact for constant acceleration.
+/// For smooth motion the position error is `O(dt^4)`; the velocity error is `O(dt^3)` in
+/// general (`O(dt^4)` at `u = 0.5` by symmetry). `dt` may be negative; it must be nonzero
+/// (violations trap `requires_violation`), and values of `u` outside `[0, 1]` extrapolate.
 pub fn Particle.hermite<S: Space + Copy>(p0: Particle<S>, p1: Particle<S>, dt: f64, u: f64) -> Particle<S>
     requires dt != 0.0
 {
