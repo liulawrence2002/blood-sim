@@ -11,7 +11,7 @@ priv fn dop853_fixed(steps: u64) -> f64 {
 }
 
 priv fn dop853_late_nan_field(t: f64, y: f64) -> f64 {
-    if t > 0.005 { std.f64.NAN } else { y }
+    if t > 0.2 { std.f64.NAN } else { y }
 }
 
 priv fn dop853_forced_field(t: f64, y: f64) -> f64 { std.f64.sin(t) - y }
@@ -171,10 +171,12 @@ test "rk853 uses dt0 and dt_max and defaults to span over 100" {
     assert capped_report.exhausted
     assert near(capped_report.t, 0.01, 1.0e-15)
 
+    // Automatic first step uses the Hairer heuristic (with one probe evaluation).
     let by_default = sim.rk853(exp_field, 0.0, 1.0, 1.0, sim.Options { max_steps: 1u64, ..sim.Options.default() })
     assert by_default.exhausted
     assert by_default.steps == 1u64
-    assert near(by_default.t, 0.01, 1.0e-15)
+    assert by_default.t > 0.0 && by_default.t < 1.0
+    assert by_default.nfev == 2u64 + 12u64 * (by_default.steps + by_default.rejected)
 
     let limited: sim.Options = sim.Options { dt_max: 0.01, rtol: 1.0e-3, atol: 1.0e-6, ..sim.Options.default() }
     let forced = sim.rk853({ t, _ => std.f64.cos(t) }, 0.0, 0.0, 1.0, limited)
@@ -199,24 +201,30 @@ test "rk853 stops cleanly when the derivative is not finite" {
 
     let nan_run = sim.rk853(nan_field, 0.0, 1.0, 1.0, options)
     assert nan_run.exhausted
+    assert nan_run.stop == sim.StopReason.NonFinite
     assert nan_run.steps == 0u64
-    assert nan_run.rejected > 0u64
+    assert nan_run.rejected == 1u64
+    assert nan_run.nfev == 13u64
     assert nan_run.t == 0.0
     assert nan_run.state == 1.0
 
     let inf_run = sim.rk853(inf_field, 0.0, 1.0, 1.0, options)
     assert inf_run.exhausted
+    assert inf_run.stop == sim.StopReason.NonFinite
     assert inf_run.steps == 0u64
-    assert inf_run.rejected > 0u64
+    assert inf_run.rejected == 1u64
+    assert inf_run.nfev == 13u64
     assert inf_run.t == 0.0
     assert inf_run.state == 1.0
 
     let late_run = sim.rk853(dop853_late_nan_field, 0.0, 1.0, 1.0, options)
     assert late_run.exhausted
+    assert late_run.stop == sim.StopReason.NonFinite
     assert late_run.steps > 0u64
-    assert late_run.rejected > 0u64
-    assert late_run.t > 0.0 && late_run.t <= 0.005
+    assert late_run.rejected == 1u64
+    assert late_run.t > 0.0 && late_run.t <= 0.2
     assert near(late_run.state, std.f64.exp(late_run.t), 1.0e-5)
+    assert late_run.nfev == 2u64 + 12u64 * (late_run.steps + late_run.rejected)
 }
 
 test "rk853 supports backward time and signed dense output" {
@@ -259,7 +267,8 @@ test "rk853 counts function evaluations and reuses FSAL" {
     let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
     let report: sim.Report<f64> = sim.rk853({ _, y => { calls += 1; y } }, 0.0, 1.0, 1.0, options)
     assert !report.exhausted
-    assert calls == 1u64 + 12u64 * (report.steps + report.rejected)
+    assert calls == 2u64 + 12u64 * (report.steps + report.rejected)
+    assert report.nfev == calls
 }
 
 test "rk853 allocates nothing on step, dense and driver paths" {

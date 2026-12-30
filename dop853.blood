@@ -156,6 +156,7 @@ priv fn dop853_core<S: Space + Copy>(
     dt: f64,
     k1: S,
     options: Options,
+    err_prev: f64,
 ) -> Core853<S> {
     let ks: [S; 16] = [Space.zero(); 16]
     ks[0] = k1
@@ -197,7 +198,12 @@ priv fn dop853_core<S: Space + Copy>(
     let factor = if error == 0.0 {
         D853_MAX_FACTOR
     } else if error > 0.0 && std.f64.is_finite(error) {
-        std.f64.clamp(D853_SAFETY * std.f64.pow(error, D853_ERROR_EXPONENT), D853_MIN_FACTOR, D853_MAX_FACTOR)
+        let base = std.f64.pow(error, D853_ERROR_EXPONENT)
+        if options.pi && err_prev > 0.0 && std.f64.is_finite(err_prev) {
+            std.f64.clamp(D853_SAFETY * base * std.f64.pow(err_prev / error, 0.04), D853_MIN_FACTOR, D853_MAX_FACTOR)
+        } else {
+            std.f64.clamp(D853_SAFETY * base, D853_MIN_FACTOR, D853_MAX_FACTOR)
+        }
     } else {
         D853_MIN_FACTOR
     }
@@ -271,7 +277,7 @@ pub fn rk853_step<S: Space + Copy>(
     requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
 {
     let k1 = f(t, y)
-    let core = dop853_core(f, t, y, dt, k1, options)
+    let core = dop853_core(f, t, y, dt, k1, options, 0.0)
     let dense = dop853_dense(f, t, y, dt, core.state, core.ks)
     Step853 { state: core.state, error: core.error, dt_next: core.dt_next, dense }
 }
@@ -279,54 +285,69 @@ pub fn rk853_step<S: Space + Copy>(
 /// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with adaptive
 /// Dormand-Prince 8(5,3).
 ///
-/// The first step magnitude is `options.dt0` when positive, otherwise `|t1 - t0| / 100`
-/// (falling back to the whole interval when that cannot advance `t0`), capped by
-/// `options.dt_max`. A step is accepted when its scaled error is at most `1.0`; accepted
-/// steps reuse the endpoint derivative as the next first stage (FSAL), so after the initial
-/// evaluation each attempt costs twelve new calls to `f` (the three dense-output stages are
-/// not run by the driver). The step-size controller uses the adaptive.blood safety `0.9`,
-/// clamp `[0.2, 5.0]` and exponent `-1/8`. Stops early with `exhausted = true` if
-/// `options.max_steps` attempts are used up or the step stalls. `t1 == t0` returns `y0` with
-/// zero steps and does not call `f`. For `t1 < t0` the driver steps backward with negative
-/// step sizes; `dt_next` in the report is signed accordingly.
+/// The first step follows the same automatic Hairer-style heuristic (or explicit
+/// `options.dt0`) as `rk45`, capped by `options.dt_max`. A step is accepted when its scaled
+/// error is at most `1.0`; accepted steps reuse the endpoint derivative as the next first
+/// stage (FSAL), so after the initial evaluation each attempt costs twelve new calls to `f`
+/// (the three dense-output stages are not run by the driver). `options.pi` selects the PI
+/// or I-only controller with exponent `-1/8` and the adaptive.blood safety `0.9` and clamp
+/// `[0.2, 5.0]`; rejected attempts reset the controller history. Stops early with
+/// `exhausted = true` if `options.max_steps` attempts are used up, the step stalls, or a
+/// derivative/state becomes non-finite (`report.stop` distinguishes them). `t1 == t0`
+/// returns `y0` with zero steps and does not call `f`. For `t1 < t0` the driver steps
+/// backward with negative step sizes; `dt_next` is signed accordingly.
 ///
 /// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
 /// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0`
-/// (violations trap `requires_violation`). If `f` returns NaN or infinity, every attempt
-/// is rejected, the step shrinks to a stall and the run returns `exhausted = true` without
-/// hanging (at the last accepted state if `f` went non-finite mid-run).
+/// (violations trap `requires_violation`). Non-finite derivatives stop immediately with
+/// `stop = NonFinite` and `exhausted = true` without hanging.
 pub fn rk853<S: Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
     requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
 {
     let span = t1 - t0
     if span == 0.0 {
-        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false }
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
     }
     let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
     let k0 = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
 
-    loop (t: f64 = t0, y: S = y0, dt: f64 = first_step(options, t0, t1), steps: u64 = 0, rejected: u64 = 0, k1: S = k0) {
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
         let left = (t1 - t) * sgn
         if left <= 0.0 {
-            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false }
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
-            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
         let remaining = t1 - t
         let last = std.f64.abs(dt) >= left
         let h = if last { remaining } else { dt }
         if h == 0.0 || (!last && t + h == t) {
-            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true }
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
         }
-        let core = dop853_core(f, t, y, h, k1, options)
+        let core = dop853_core(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 12u64
+        if !std.f64.is_finite(core.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: core.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
         if core.error <= 1.0 {
             let next_dt = cap_step(core.dt_next, options, sgn)
             if last {
-                break Report { state: core.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false }
+                break Report { state: core.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
             }
-            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12])
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], core.error, used)
         }
-        continue(t, y, core.dt_next, steps, rejected + 1, k1)
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, 0.0, used)
     }
 }
