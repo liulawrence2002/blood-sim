@@ -35,8 +35,13 @@ pub struct HybridReport<S> {
     /// `true` when a callback returned `EventAction.Stop`.
     pub stopped: bool
     /// `true` when the run stopped before reaching `t1` because `max_steps` attempts were
-    /// used or the step stalled (including after a reset that could not advance time).
+    /// used, the step stalled (including after a reset that could not advance time), or a
+    /// derivative/state became non-finite.
     pub exhausted: bool
+    /// Why the run stopped (`Event` when the callback returned `Stop`).
+    pub stop: StopReason
+    /// Exact number of calls to `f` made by this run.
+    pub nfev: u64
 }
 
 // Time fraction at which a step that starts on an event root is sampled to learn which
@@ -93,12 +98,14 @@ priv fn hybrid_locate<S: Space + Copy>(
 /// `on_event` at every qualifying zero crossing of `event(t, y)` and acting on its answer.
 ///
 /// Without a crossing this follows `rk45` and returns the same final state, time, step
-/// counts and `dt_next`. Crossings are found on the accepted step's quartic dense output
-/// exactly as in `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts do not
-/// test `event`, endpoint signs can miss an even number of roots inside one step (bound
-/// step size with `dt_max` for oscillatory event functions), and event-time accuracy is
-/// limited by the `O(dt^5)` interpolant. At most one crossing is reported per accepted step
-/// (the first found on its dense output).
+/// counts, `dt_next`, automatic Hairer first step, PI controller and exact `nfev` count.
+/// Crossings are found on the accepted step's quartic dense output exactly as in
+/// `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts do not test `event`,
+/// endpoint signs can miss an even number of roots inside one step (bound step size with
+/// `dt_max` for oscillatory event functions), and event-time accuracy is limited by the
+/// `O(dt^5)` interpolant. At most one crossing is reported per accepted step (the first
+/// found on its dense output). A non-finite derivative stops the run with
+/// `stop = StopReason.NonFinite` and `exhausted = true`.
 ///
 /// `on_event` receives the `EventHit { t, state, g }` by value and returns an
 /// `EventAction`:
@@ -148,34 +155,44 @@ pub fn rk45_hybrid<S: Space + Copy>(
             dt_next: 0.0,
             stopped: false,
             exhausted: false,
+            stop: StopReason.ReachedEnd,
+            nfev: 0u64,
         }
     }
     let k0 = f(t0, y0)
     let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
 
     loop (
         t: f64 = t0,
         y: S = y0,
-        dt: f64 = first_step(options, t0, t1),
+        dt: f64 = start.dt,
         steps: u64 = 0,
         rejected: u64 = 0,
         k1: S = k0,
         g_prev: f64 = g0,
         events: u64 = 0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
     ) {
         let left = t1 - t
         if left <= 0.0 {
-            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: false }
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
-            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true }
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
         let last = dt >= left
         let h = if last { left } else { dt }
         if h == 0.0 || (!last && t + h == t) {
-            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true }
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
         }
-        let attempt = rk45_attempt(f, t, y, h, k1, options)
+        let attempt = rk45_attempt(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 6u64
+        if !std.f64.is_finite(attempt.error) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, dt_next: attempt.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
         if attempt.error <= 1.0 {
             let next_dt = cap_step(attempt.dt_next, options, 1.0)
             let g_end = event(t + h, attempt.state)
@@ -194,7 +211,7 @@ pub fn rk45_hybrid<S: Space + Copy>(
             if hit is .Some(point) {
                 let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
                 if action is .Stop {
-                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: true, exhausted: false }
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
                 }
                 if action is .Reset(new_state) {
                     let remaining = t1 - point.t
@@ -202,19 +219,19 @@ pub fn rk45_hybrid<S: Space + Copy>(
                     let rd = if rd0 <= 0.0 || point.t + rd0 == point.t { remaining } else { rd0 }
                     let k_new = f(point.t, new_state)
                     let g_new = event(point.t, new_state)
-                    continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1)
+                    continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1, 0.0, used + 1u64)
                 }
                 // Continue: finish the accepted step with its endpoint g as the next start.
                 if last {
-                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: false, exhausted: false }
+                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
                 }
-                continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, g_end, events + 1)
+                continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, g_end, events + 1, attempt.error, used)
             }
             if last {
-                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, dt_next: next_dt, stopped: false, exhausted: false }
+                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
             }
-            continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, g_end, events)
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, attempt.dense.k7, g_end, events, attempt.error, used)
         }
-        continue(t, y, attempt.dt_next, steps, rejected + 1, k1, g_prev, events)
+        continue(t, y, attempt.dt_next, steps, rejected + 1, k1, g_prev, events, 0.0, used)
     }
 }
