@@ -1,0 +1,120 @@
+/// N-body particle helpers: pairwise gravity, a symplectic leapfrog step and energy.
+namespace sim
+
+/// A massive particle for the `nbody_*` helpers.
+@derive(Copy)
+pub struct Body<S> {
+    /// Mass. Positive masses attract for `g > 0`.
+    pub mass: f64
+    /// Position and velocity in state space `S`.
+    pub particle: Particle<S>
+}
+
+/// A body of mass `mass` at `pos`, at rest.
+pub fn Body.at<S: Space>(mass: f64, move pos: S) -> Body<S> {
+    Body { mass, particle: Particle.at(pos) }
+}
+
+/// A body of mass `mass` at `pos` moving with velocity `vel`.
+pub fn Body.new<S>(mass: f64, move pos: S, move vel: S) -> Body<S> {
+    Body { mass, particle: Particle.new(pos, vel) }
+}
+
+/// Gravitational acceleration on body `i` from every other body:
+/// `sum_{j != i} g * m_j * (x_j - x_i) / (|x_j - x_i|^2 + softening^2)^(3/2)`.
+///
+/// Pairs at zero separation with `softening == 0` contribute nothing (no non-finite value).
+/// Requires `i < bodies.len()`, finite non-negative `g` and `softening` (violations trap
+/// `requires_violation`).
+pub fn nbody_accel<S: Space + Copy>(bodies: [Body<S>], i: u64, g: f64, softening: f64) -> S
+    requires i < bodies.len() && finite(g) && finite(softening) && g >= 0.0 && softening >= 0.0
+{
+    let acc: S = Space.zero()
+    let pi = bodies[i].particle.pos
+    let eps2 = softening * softening
+    for j in 0..bodies.len() {
+        if j != i {
+            let delta = bodies[j].particle.pos.sub(pi)
+            let r = delta.norm()
+            let d2 = r * r + eps2
+            if d2 > 0.0 {
+                let inv = g / (d2 * std.f64.sqrt(d2))
+                acc = acc.add(delta.scale(inv * bodies[j].mass))
+            }
+        }
+    }
+    acc
+}
+
+// One pairwise velocity kick of size `dt`: each pair exchanges momentum with equal and
+// opposite mass-weighted impulses, so total momentum is exactly preserved.
+priv fn nbody_kick<S: Space + Copy>(mut bodies: [Body<S>], g: f64, softening: f64, dt: f64) {
+    let n = bodies.len()
+    let eps2 = softening * softening
+    for i in 0..n {
+        for j in i + 1..n {
+            let bi = bodies[i]
+            let bj = bodies[j]
+            let delta = bj.particle.pos.sub(bi.particle.pos)
+            let r = delta.norm()
+            let d2 = r * r + eps2
+            if d2 > 0.0 {
+                let inv = g / (d2 * std.f64.sqrt(d2))
+                let vi = bi.particle.vel.add(delta.scale(inv * bj.mass * dt))
+                let vj = bj.particle.vel.sub(delta.scale(inv * bi.mass * dt))
+                bodies[i] = Body { mass: bi.mass, particle: Particle { pos: bi.particle.pos, vel: vi } }
+                bodies[j] = Body { mass: bj.mass, particle: Particle { pos: bj.particle.pos, vel: vj } }
+            }
+        }
+    }
+}
+
+priv fn nbody_drift<S: Space + Copy>(mut bodies: [Body<S>], dt: f64) {
+    for i in 0..bodies.len() {
+        let b = bodies[i]
+        let pos = b.particle.pos.add(b.particle.vel.scale(dt))
+        bodies[i] = Body { mass: b.mass, particle: Particle { pos, vel: b.particle.vel } }
+    }
+}
+
+/// One kick-drift-kick (velocity Verlet) step for pairwise gravity on `bodies`.
+///
+/// Second order, symplectic and allocation-free; performs two pairwise force passes per step
+/// and updates bodies in place. The same `g` and `softening` are used as in `nbody_accel`.
+/// Requires finite non-negative `g` and `softening`, and finite `dt` (violations trap
+/// `requires_violation`).
+pub fn nbody_step<S: Space + Copy>(mut bodies: [Body<S>], g: f64, softening: f64, dt: f64)
+    requires finite(g) && finite(softening) && finite(dt) && g >= 0.0 && softening >= 0.0
+{
+    nbody_kick(mut bodies, g, softening, 0.5 * dt)
+    nbody_drift(mut bodies, dt)
+    nbody_kick(mut bodies, g, softening, 0.5 * dt)
+}
+
+/// Total mechanical energy: kinetic energy plus softened gravitational potential
+/// `- sum_{i < j} g * m_i * m_j / sqrt(|x_j - x_i|^2 + softening^2)`.
+///
+/// Zero-distance pairs with `softening == 0` are skipped. Requires finite non-negative `g`
+/// and `softening` (violations trap `requires_violation`).
+pub fn nbody_energy<S: Space + Copy>(bodies: [Body<S>], g: f64, softening: f64) -> f64
+    requires finite(g) && finite(softening) && g >= 0.0 && softening >= 0.0
+{
+    let energy: f64 = 0.0
+    for i in 0..bodies.len() {
+        let b = bodies[i]
+        let v = b.particle.vel.norm()
+        energy += 0.5 * b.mass * v * v
+    }
+    let eps2 = softening * softening
+    for i in 0..bodies.len() {
+        for j in i + 1..bodies.len() {
+            let delta = bodies[j].particle.pos.sub(bodies[i].particle.pos)
+            let r = delta.norm()
+            let d = std.f64.sqrt(r * r + eps2)
+            if d > 0.0 {
+                energy -= g * bodies[i].mass * bodies[j].mass / d
+            }
+        }
+    }
+    energy
+}

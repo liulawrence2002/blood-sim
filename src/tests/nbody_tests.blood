@@ -1,0 +1,120 @@
+/// Hermetic tests for the N-body gravity helpers.
+namespace sim.tests
+
+priv fn nbody_two_bodies() -> Vec<sim.Body<math.DVec2>> {
+    let bodies: Vec<sim.Body<math.DVec2>> = []
+    bodies.push(sim.Body.new(1.0, math.DVec2.new(-1.0, 0.0), math.DVec2.new(0.0, -0.5)))
+    bodies.push(sim.Body.new(1.0, math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 0.5)))
+    bodies
+}
+
+priv fn nbody_three_bodies() -> Vec<sim.Body<math.DVec2>> {
+    let bodies: Vec<sim.Body<math.DVec2>> = []
+    bodies.push(sim.Body.new(1.0, math.DVec2.new(-1.0, 0.0), math.DVec2.new(0.1, 0.2)))
+    bodies.push(sim.Body.new(2.0, math.DVec2.new(1.0, 0.0), math.DVec2.new(-0.2, 0.1)))
+    bodies.push(sim.Body.new(0.5, math.DVec2.new(0.0, 1.5), math.DVec2.new(0.3, -0.4)))
+    bodies
+}
+
+test "nbody_accel matches the inverse-square formula with and without softening" {
+    let bodies: Vec<sim.Body<math.DVec2>> = []
+    bodies.push(sim.Body.at(2.0, math.DVec2.new(0.0, 0.0)))
+    bodies.push(sim.Body.at(3.0, math.DVec2.new(4.0, 0.0)))
+    let a0 = sim.nbody_accel(bodies, 0u64, 1.0, 0.0)
+    assert near(a0.x, 3.0 / 16.0, 1.0e-12)
+    assert near(a0.y, 0.0, 1.0e-15)
+    let a1 = sim.nbody_accel(bodies, 1u64, 1.0, 0.0)
+    assert near(a1.x, -2.0 / 16.0, 1.0e-12)
+    // Softening 3: (4^2 + 3^2)^(3/2) = 125.
+    let softened = sim.nbody_accel(bodies, 0u64, 1.0, 3.0)
+    assert near(softened.x, 12.0 / 125.0, 1.0e-12)
+    assert sim.Body.at(1.0, math.DVec2.ZERO).particle.vel == math.DVec2.ZERO
+}
+
+test "nbody_accel skips coincident pairs at zero softening instead of returning NaN" {
+    let bodies: Vec<sim.Body<math.DVec2>> = []
+    bodies.push(sim.Body.at(1.0, math.DVec2.new(2.0, 3.0)))
+    bodies.push(sim.Body.at(1.0, math.DVec2.new(2.0, 3.0)))
+    let a = sim.nbody_accel(bodies, 0u64, 1.0, 0.0)
+    assert a == math.DVec2.ZERO
+    // A body on its own has zero acceleration.
+    let single: Vec<sim.Body<math.DVec2>> = [sim.Body.at(1.0, math.DVec2.ZERO)]
+    assert sim.nbody_accel(single, 0u64, 1.0, 0.0) == math.DVec2.ZERO
+}
+
+test "nbody_step keeps a two-body circular orbit and its energy" {
+    let bodies = nbody_two_bodies()
+    let e0 = sim.nbody_energy(bodies, 1.0, 0.0)
+    assert near(e0, -0.25, 1.0e-12)
+    let period = 4.0 * std.f64.PI
+    let steps: u64 = 4000u64
+    let dt = period / steps.to_f64()
+    for _ in 0..steps {
+        sim.nbody_step(mut bodies, 1.0, 0.0, dt)
+    }
+    assert bodies[0].particle.pos.distance(math.DVec2.new(-1.0, 0.0)) < 1.0e-3
+    assert bodies[1].particle.pos.distance(math.DVec2.new(1.0, 0.0)) < 1.0e-3
+    assert bodies[0].particle.vel.distance(math.DVec2.new(0.0, -0.5)) < 1.0e-3
+    assert bodies[1].particle.vel.distance(math.DVec2.new(0.0, 0.5)) < 1.0e-3
+    assert near(sim.nbody_energy(bodies, 1.0, 0.0), e0, 1.0e-4)
+}
+
+test "nbody_step preserves momentum and is time-reversible for three bodies" {
+    let bodies = nbody_three_bodies()
+    let px0 = bodies[0].mass * bodies[0].particle.vel.x
+        + bodies[1].mass * bodies[1].particle.vel.x
+        + bodies[2].mass * bodies[2].particle.vel.x
+    let py0 = bodies[0].mass * bodies[0].particle.vel.y
+        + bodies[1].mass * bodies[1].particle.vel.y
+        + bodies[2].mass * bodies[2].particle.vel.y
+    let dt = 0.01
+    for _ in 0..10 {
+        sim.nbody_step(mut bodies, 1.0, 0.1, dt)
+    }
+    let px = bodies[0].mass * bodies[0].particle.vel.x
+        + bodies[1].mass * bodies[1].particle.vel.x
+        + bodies[2].mass * bodies[2].particle.vel.x
+    let py = bodies[0].mass * bodies[0].particle.vel.y
+        + bodies[1].mass * bodies[1].particle.vel.y
+        + bodies[2].mass * bodies[2].particle.vel.y
+    assert near(px, px0, 1.0e-12)
+    assert near(py, py0, 1.0e-12)
+
+    let start = nbody_three_bodies()
+    for _ in 0..10 {
+        sim.nbody_step(mut bodies, 1.0, 0.1, -dt)
+    }
+    for i in 0..3u64 {
+        assert bodies[i].particle.pos.distance(start[i].particle.pos) < 1.0e-10
+        assert bodies[i].particle.vel.distance(start[i].particle.vel) < 1.0e-10
+    }
+}
+
+test "nbody helpers work in 3D and with softened energy" {
+    let bodies: Vec<sim.Body<math.DVec3>> = []
+    bodies.push(sim.Body.new(2.0, math.DVec3.new(0.0, 0.0, 0.0), math.DVec3.new(0.0, 0.0, 1.0)))
+    bodies.push(sim.Body.new(3.0, math.DVec3.new(0.0, 0.0, 4.0), math.DVec3.new(0.0, 0.0, -1.0)))
+    let a = sim.nbody_accel(bodies, 0u64, 1.0, 0.0)
+    assert near(a.z, 3.0 / 16.0, 1.0e-12)
+    let e = sim.nbody_energy(bodies, 1.0, 0.0)
+    // KE = 0.5*2*1 + 0.5*3*1 = 2.5; PE = -2*3/4 = -1.5.
+    assert near(e, 1.0, 1.0e-12)
+    let softened = sim.nbody_energy(bodies, 1.0, 3.0)
+    assert near(softened, 2.5 - 6.0 / 5.0, 1.0e-12)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn nbody_run_once() -> f64 {
+    let bodies: [sim.Body<math.DVec2>; 3] = [
+        sim.Body.new(1.0, math.DVec2.new(-1.0, 0.0), math.DVec2.new(0.0, -0.5)),
+        sim.Body.new(1.0, math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 0.5)),
+        sim.Body.new(0.5, math.DVec2.new(0.0, 1.5), math.DVec2.new(0.0, 0.0)),
+    ]
+    let a = sim.nbody_accel(bodies, 0u64, 1.0, 0.1)
+    sim.nbody_step(mut bodies, 1.0, 0.1, 0.01)
+    sim.nbody_energy(bodies, 1.0, 0.1) + a.x
+}
+
+test "nbody helpers allocate nothing" {
+    assert nbody_run_once() != 0.0
+}
