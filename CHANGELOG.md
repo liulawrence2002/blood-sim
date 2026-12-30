@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.10.0 - 2026-12-30
+
+### Added
+
+- Backward event and hybrid runs: `rk45_event` and `rk45_hybrid` accept `t1 < t0`. `Direction`
+  is now defined with respect to increasing time for every run (`Rising` = negative to positive
+  as time increases, `Falling` = positive to negative); roots are encountered in integration
+  order (decreasing time for backward runs). A zero at the start of a step (including `t0`) is
+  excluded and a zero at the step end is included for both directions.
+- `locate_event` and `locate_event853` accept forward and backward dense steps with time-based
+  direction; `rk45_hybrid` backward `Continue`/`Stop`/`Reset` handle signed remaining time and
+  root-at-start probing.
+- 6 new tests in `src/tests/backward_events_tests.blood` (133 total) for backward dense-step
+  location on DOPRI5/DOP853, backward direction filtering, forward/backward root parity, `t0`
+  suppression, backward hybrid Stop/Continue/Reset and zero-allocation budgets.
+
 ## 0.9.0 - 2026-12-30
 
 ### Added

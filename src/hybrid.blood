@@ -58,8 +58,9 @@ priv fn hybrid_locate<S: Space + Copy>(
     g_lo: f64,
     event_options: EventOptions,
 ) -> Option<EventHit<S>> {
+    let forward = dt > 0.0
     let g1 = event(t + dt, dense.eval(1.0))
-    if !crossed(g_lo, g1, event_options.direction) {
+    if !crossed_step(g_lo, g1, event_options.direction, forward) {
         return .None
     }
     if g1 == 0.0 {
@@ -83,7 +84,7 @@ priv fn hybrid_locate<S: Space + Copy>(
         if gm == 0.0 {
             break mid
         }
-        if crossed(glo, gm, event_options.direction) {
+        if crossed_step(glo, gm, event_options.direction, forward) {
             continue(i + 1u32, lo, mid, glo)
         }
         continue(i + 1u32, mid, hi, gm)
@@ -94,18 +95,21 @@ priv fn hybrid_locate<S: Space + Copy>(
     .Some(EventHit { t: hit_t, state, g })
 }
 
-/// Integrate from `t0` to `t1` (forward, `t1 >= t0`) with Dormand-Prince 5(4), calling
+/// Integrate from `t0` to `t1` (forward or backward) with Dormand-Prince 5(4), calling
 /// `on_event` at every qualifying zero crossing of `event(t, y)` and acting on its answer.
 ///
 /// Without a crossing this follows `rk45` and returns the same final state, time, step
 /// counts, `dt_next`, automatic Hairer first step, PI controller and exact `nfev` count.
-/// Crossings are found on the accepted step's quartic dense output exactly as in
-/// `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts do not test `event`,
-/// endpoint signs can miss an even number of roots inside one step (bound step size with
-/// `dt_max` for oscillatory event functions), and event-time accuracy is limited by the
-/// `O(dt^5)` interpolant. At most one crossing is reported per accepted step (the first
-/// found on its dense output). A non-finite derivative stops the run with
-/// `stop = StopReason.NonFinite` and `exhausted = true`.
+/// `Direction` is with respect to increasing time, independent of the integration direction:
+/// for a backward run (`t1 < t0`) events are encountered in decreasing time with the same
+/// `Rising`/`Falling` labels a forward run would assign to each root. Crossings are found on
+/// the accepted step's quartic dense output exactly as in `rk45_event`: `g(t0, y0) == 0` is
+/// suppressed, rejected attempts do not test `event`, endpoint signs can miss an even number
+/// of roots inside one step (bound step size with `dt_max` for oscillatory event functions),
+/// and event-time accuracy is limited by the `O(dt^5)` interpolant. At most one crossing is
+/// reported per accepted step (the first found in integration order on its dense output). A
+/// non-finite derivative stops the run with `stop = StopReason.NonFinite` and
+/// `exhausted = true`.
 ///
 /// `on_event` receives the `EventHit { t, state, g }` by value and returns an
 /// `EventAction`:
@@ -127,9 +131,9 @@ priv fn hybrid_locate<S: Space + Copy>(
 /// `on_event` is not called for a zero-length run (`t1 == t0`).
 ///
 /// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
-/// `t1 >= t0`, `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`, `max_steps > 0`,
-/// finite positive `event_options.tol` and positive `event_options.max_iter` (violations
-/// trap `requires_violation`).
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`, `max_steps > 0`, finite positive
+/// `event_options.tol` and positive `event_options.max_iter` (violations trap
+/// `requires_violation`).
 pub fn rk45_hybrid<S: Space + Copy>(
     f: (f64, S) -> S,
     event: (f64, S) -> f64,
@@ -140,7 +144,7 @@ pub fn rk45_hybrid<S: Space + Copy>(
     event_options: EventOptions,
     on_event: (EventHit<S>) -> EventAction<S>,
 ) -> HybridReport<S>
-    requires t1 >= t0 && finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
 {
     let span = t1 - t0
     if span == 0.0 {
@@ -159,6 +163,8 @@ pub fn rk45_hybrid<S: Space + Copy>(
             nfev: 0u64,
         }
     }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
     let k0 = f(t0, y0)
     let g0 = event(t0, y0)
     let start = first_step(f, t0, y0, t1, k0, options)
@@ -176,15 +182,16 @@ pub fn rk45_hybrid<S: Space + Copy>(
         err_prev: f64 = 0.0,
         nfev: u64 = initial_nfev,
     ) {
-        let left = t1 - t
+        let left = (t1 - t) * sgn
         if left <= 0.0 {
             break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
             break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
-        let last = dt >= left
-        let h = if last { left } else { dt }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
         if h == 0.0 || (!last && t + h == t) {
             break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
         }
@@ -194,16 +201,17 @@ pub fn rk45_hybrid<S: Space + Copy>(
             break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, dt_next: attempt.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
         }
         if attempt.error <= 1.0 {
-            let next_dt = cap_step(attempt.dt_next, options, 1.0)
-            let g_end = event(t + h, attempt.state)
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
             let hit: Option<EventHit<S>> = if g_prev == 0.0 {
                 let gp = event(t + HYBRID_PROBE * h, attempt.dense.eval(HYBRID_PROBE))
-                if crossed(gp, g_end, event_options.direction) {
+                if crossed_step(gp, g_end, event_options.direction, forward) {
                     hybrid_locate(attempt.dense, event, t, h, HYBRID_PROBE, gp, event_options)
                 } else {
                     .None
                 }
-            } else if crossed(g_prev, g_end, event_options.direction) {
+            } else if crossed_step(g_prev, g_end, event_options.direction, forward) {
                 locate_event(attempt.dense, event, t, h, event_options)
             } else {
                 .None
@@ -215,8 +223,9 @@ pub fn rk45_hybrid<S: Space + Copy>(
                 }
                 if action is .Reset(new_state) {
                     let remaining = t1 - point.t
-                    let rd0 = std.f64.min(next_dt, remaining)
-                    let rd = if rd0 <= 0.0 || point.t + rd0 == point.t { remaining } else { rd0 }
+                    let magnitude = std.f64.min(std.f64.abs(next_dt), std.f64.abs(remaining))
+                    let rd0 = magnitude * sgn
+                    let rd = if rd0 == 0.0 || point.t + rd0 == point.t { remaining } else { rd0 }
                     let k_new = f(point.t, new_state)
                     let g_new = event(point.t, new_state)
                     continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1, 0.0, used + 1u64)

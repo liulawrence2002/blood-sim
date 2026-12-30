@@ -93,14 +93,22 @@ controller.
 - **Controller history**: rejected attempts reset `err_prev` to zero and retry with I-only
   control; accepted attempts pass their scaled error forward.
 - **Backward time**: `rk45`, `rk45_each`, `rk853` and the step functions accept negative `dt`;
-  `dt_next` is signed and steering follows the interval direction. Event and hybrid drivers are
-  forward-only (`t1 >= t0`).
+  `dt_next` is signed and steering follows the interval direction. `rk45_event`, `rk45_hybrid`
+  and the `locate_event` / `locate_event853` dense-step locators support backward steps; only
+  `rk853_event` remains forward-only (`t1 >= t0`).
 
 ## Event and hybrid semantics
 
 - Events are zeros of `event(t, y)`, located on the dense interpolant of the accepted step.
   `g(t0, y0) == 0` is suppressed. Crossings are detected from endpoint signs, so even numbers of
   roots inside one step can be missed; bound the step with `dt_max` for oscillatory events.
+- `Direction` is defined with respect to increasing time regardless of integration direction
+  (`Rising`: negative to positive as time increases; `Falling`: positive to negative). For a
+  backward step the step start is the later time and the step end is the earlier time.
+  `crossed_step(g_start, g_end, direction, forward)` excludes the step start and includes the
+  step end in integration order; `locate_event` and `locate_event853` bisect on `theta` (start to
+  end) using the same predicate. `rk45_event` and `rk45_hybrid` run with signed `h`, `sgn`, and
+  `left = (t1 - t) * sgn`; a `Reset` caps its signed step magnitude by `|t1 - t_event|`.
 - `EventOptions.tol` is the bracket width in time, not a bound on event-time error. Event-time
   accuracy is limited by the `O(dt^5)` (DOPRI5) interpolation error; rejected attempts never call
   `event`.
@@ -119,8 +127,9 @@ controller.
   Hairer first step, `StopReason`). Without a crossing `nfev` equals `rk853`. When an accepted
   step brackets a crossing: a zero exactly at the step endpoint uses the accepted state (no
   extra calls, `nfev = 2 + 12*(steps+rejected)` on automatic first step); an interior crossing
-  builds `dop853_dense` (3 extra evaluations) and includes them in `nfev` (`+3`). Forward-only
-  like `rk45_event`; `locate_event853` also accepts dense steps from backward `rk853_step`.
+  builds `dop853_dense` (3 extra evaluations) and includes them in `nfev` (`+3`).
+  `rk853_event` is forward-only (`t1 >= t0`); `locate_event853` accepts forward and backward
+  dense steps with the same time-based `Direction` rule as `locate_event`.
 
 ## Requested-time sampling (`rk45_times`)
 

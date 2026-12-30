@@ -1,15 +1,17 @@
 /// Event location (terminal zero crossings) on the Dormand-Prince dense output.
 namespace sim
 
-/// Which zero crossings of an event function count, in increasing step order
-/// (increasing time for a forward step).
+/// Which zero crossings of an event function count, defined with respect to increasing time:
+/// `Rising` goes from negative to positive as time increases, `Falling` from positive to
+/// negative, `Any` either. The meaning does not depend on the integration direction; a backward
+/// run (`t1 < t0`) still classifies crossings by their time orientation.
 @derive(Copy, Eq)
 pub enum Direction {
     /// Either sign change.
     Any
-    /// Negative to positive only.
+    /// Negative to positive as time increases.
     Rising
-    /// Positive to negative only.
+    /// Positive to negative as time increases.
     Falling
 }
 
@@ -71,14 +73,35 @@ priv fn crossed(g_earlier: f64, g_later: f64, direction: Direction) -> bool {
     }
 }
 
+// Crossing test along an integration step from `g_start` (at the step's starting point) to
+// `g_end` (at its end). The starting point is excluded and the end is included, so a zero at
+// the start of a step is never reported while a zero at the step end is. For a backward step
+// `forward` is false: the start is the later time and the end is the earlier time, so the
+// time-ordered signs in `Direction` swap roles while strictness still applies to the start.
+priv fn crossed_step(g_start: f64, g_end: f64, direction: Direction, forward: bool) -> bool {
+    if forward {
+        crossed(g_start, g_end, direction)
+    } else {
+        match direction {
+            Direction.Rising => g_end <= 0.0 && g_start > 0.0,
+            Direction.Falling => g_end >= 0.0 && g_start < 0.0,
+            Direction.Any => (g_end <= 0.0 && g_start > 0.0) || (g_end >= 0.0 && g_start < 0.0),
+        }
+    }
+}
+
 /// Locate the first qualifying zero of `event(t, dense.eval(theta))` in one dense step.
 ///
-/// `t` is the step start and `dt` its signed width. Returns `None` when the step endpoints
-/// do not bracket a qualifying crossing (even numbers of crossings inside one step can be
-/// missed). The bracket is refined by bisection on `theta` until its time width is at most
-/// `event_options.tol` or `event_options.max_iter` iterations run. `dt` must be finite and
-/// nonzero, `t` finite, `event_options.tol` finite and positive, and
-/// `event_options.max_iter` positive (violations trap `requires_violation`).
+/// `t` is the step start and `dt` its signed width (negative for a backward step).
+/// `Direction` is with respect to increasing time, independent of the sign of `dt`: for a
+/// backward step the start value is the later time and the end value the earlier time. A zero
+/// at the step start is excluded and a zero at the step end is included. Returns `None` when
+/// the step endpoints do not bracket a qualifying crossing (even numbers of crossings inside
+/// one step can be missed). The bracket is refined by bisection on `theta` (in step order,
+/// start to end) until its time width is at most `event_options.tol` or
+/// `event_options.max_iter` iterations run. `dt` must be finite and nonzero, `t` finite,
+/// `event_options.tol` finite and positive, and `event_options.max_iter` positive (violations
+/// trap `requires_violation`).
 pub fn locate_event<S: Space + Copy>(
     dense: Dense<S>,
     event: (f64, S) -> f64,
@@ -88,9 +111,10 @@ pub fn locate_event<S: Space + Copy>(
 ) -> Option<EventHit<S>>
     requires finite(t) && finite(dt) && dt != 0.0 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
 {
+    let forward = dt > 0.0
     let g0 = event(t, dense.eval(0.0))
     let g1 = event(t + dt, dense.eval(1.0))
-    if !crossed(g0, g1, event_options.direction) {
+    if !crossed_step(g0, g1, event_options.direction, forward) {
         return .None
     }
     if g1 == 0.0 {
@@ -114,7 +138,7 @@ pub fn locate_event<S: Space + Copy>(
         if gm == 0.0 {
             break mid
         }
-        if crossed(glo, gm, event_options.direction) {
+        if crossed_step(glo, gm, event_options.direction, forward) {
             continue(i + 1u32, lo, mid, glo)
         }
         continue(i + 1u32, mid, hi, gm)
@@ -125,22 +149,25 @@ pub fn locate_event<S: Space + Copy>(
     .Some(EventHit { t: hit_t, state, g })
 }
 
-/// Integrate from `t0` to `t1` (forward, `t1 >= t0`), stopping at the first qualifying event.
+/// Integrate from `t0` to `t1` (forward or backward), stopping at the first qualifying event.
 ///
 /// Without a crossing this follows `rk45` and returns the same final state, automatic first
 /// step, PI controller and exact `nfev` count. At an event the returned state is the
 /// dense-output state at the bracketed root, not an extra integration step (`stop = Event`,
-/// `found = true`). Events at `t0` itself are not reported (`g(t0, y0) == 0` does not
-/// trigger), and a step whose endpoints do not bracket a crossing can skip an even number of
-/// roots inside it (use `dt_max` to bound step size for oscillatory event functions).
-/// Rejected attempts do not test the event function. A non-finite derivative or state stops
-/// the run with `stop = NonFinite` and `exhausted = true`. Forward only; backward event runs
-/// are not supported.
+/// `found = true`). `Direction` is with respect to increasing time: for a backward run
+/// (`t1 < t0`) the first qualifying crossing encountered while moving from `t0` toward `t1`
+/// (decreasing time) is reported, with the same `Rising`/`Falling` labels a forward run would
+/// assign to that root. Events at `t0` itself are not reported (`g(t0, y0) == 0` does not
+/// trigger), a zero at a step's ending point is included while a zero at its start is not, and
+/// a step whose endpoints do not bracket a crossing can skip an even number of roots inside it
+/// (use `dt_max` to bound step size for oscillatory event functions). Rejected attempts do not
+/// test the event function. A non-finite derivative or state stops the run with
+/// `stop = NonFinite` and `exhausted = true`.
 ///
 /// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
-/// `t1 >= t0`, `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`,
-/// `max_steps > 0`, plus finite positive `event_options.tol` and positive
-/// `event_options.max_iter` (violations trap `requires_violation`).
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`, `max_steps > 0`, plus finite
+/// positive `event_options.tol` and positive `event_options.max_iter` (violations trap
+/// `requires_violation`).
 pub fn rk45_event<S: Space + Copy>(
     f: (f64, S) -> S,
     event: (f64, S) -> f64,
@@ -150,13 +177,15 @@ pub fn rk45_event<S: Space + Copy>(
     options: Options,
     event_options: EventOptions,
 ) -> EventReport<S>
-    requires t1 >= t0 && finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
 {
     let span = t1 - t0
     if span == 0.0 {
         let g = event(t1, y0)
         return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
     }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
     let k0 = f(t0, y0)
     let g0 = event(t0, y0)
     let start = first_step(f, t0, y0, t1, k0, options)
@@ -173,15 +202,16 @@ pub fn rk45_event<S: Space + Copy>(
         err_prev: f64 = 0.0,
         nfev: u64 = initial_nfev,
     ) {
-        let left = t1 - t
+        let left = (t1 - t) * sgn
         if left <= 0.0 {
             break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
             break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
-        let last = dt >= left
-        let h = if last { left } else { dt }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
         if h == 0.0 || (!last && t + h == t) {
             break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
         }
@@ -191,9 +221,10 @@ pub fn rk45_event<S: Space + Copy>(
             break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
         }
         if attempt.error <= 1.0 {
-            let next_dt = cap_step(attempt.dt_next, options, 1.0)
-            let g_end = event(t + h, attempt.state)
-            if crossed(g_prev, g_end, event_options.direction) {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
                 let hit = locate_event(attempt.dense, event, t, h, event_options)
                 if hit is .Some(point) {
                     break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
@@ -210,13 +241,14 @@ pub fn rk45_event<S: Space + Copy>(
 
 /// Locate the first qualifying zero of `event(t, dense.eval(theta))` in one DOP853 dense step.
 ///
-/// Same contract as `locate_event` (DOPRI5): `t` is the step start, `dt` its signed width,
-/// `event_options.direction` follows increasing `theta` (increasing time for a forward step),
-/// the bracket is refined by bisection until its time width is at most `event_options.tol` or
-/// `event_options.max_iter` iterations run, and an endpoint pair that does not bracket a
-/// qualifying crossing returns `None`. `dt` must be finite and nonzero, `t` finite,
-/// `event_options.tol` finite and positive, and `event_options.max_iter` positive (violations
-/// trap `requires_violation`).
+/// Same contract as `locate_event` (DOPRI5): `t` is the step start, `dt` its signed width
+/// (negative for a backward step), `Direction` is with respect to increasing time (for a
+/// backward step the start is the later time and the end the earlier time), a zero at the step
+/// start is excluded and a zero at its end included, the bracket is refined by bisection until
+/// its time width is at most `event_options.tol` or `event_options.max_iter` iterations run,
+/// and an endpoint pair that does not bracket a qualifying crossing returns `None`. `dt` must
+/// be finite and nonzero, `t` finite, `event_options.tol` finite and positive, and
+/// `event_options.max_iter` positive (violations trap `requires_violation`).
 pub fn locate_event853<S: Space + Copy>(
     dense: Dense853<S>,
     event: (f64, S) -> f64,
@@ -226,9 +258,10 @@ pub fn locate_event853<S: Space + Copy>(
 ) -> Option<EventHit<S>>
     requires finite(t) && finite(dt) && dt != 0.0 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
 {
+    let forward = dt > 0.0
     let g0 = event(t, dense.eval(0.0))
     let g1 = event(t + dt, dense.eval(1.0))
-    if !crossed(g0, g1, event_options.direction) {
+    if !crossed_step(g0, g1, event_options.direction, forward) {
         return .None
     }
     if g1 == 0.0 {
@@ -252,7 +285,7 @@ pub fn locate_event853<S: Space + Copy>(
         if gm == 0.0 {
             break mid
         }
-        if crossed(glo, gm, event_options.direction) {
+        if crossed_step(glo, gm, event_options.direction, forward) {
             continue(i + 1u32, lo, mid, glo)
         }
         continue(i + 1u32, mid, hi, gm)

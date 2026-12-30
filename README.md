@@ -240,7 +240,10 @@ let report = sim.rk45_event(
 // report.found == true, report.t ~= 40.0, report.state ~= (0, -10), report.g ~= 0
 ```
 
-- `Direction`: `Any`, `Rising` (negative to positive), `Falling` (positive to negative).
+- `Direction`: `Any`, `Rising` (negative to positive as time increases), `Falling` (positive to
+  negative as time increases). The meaning does not depend on the integration direction: a
+  backward run (`t1 < t0`) of `rk45_event` or `rk45_hybrid` encounters roots in decreasing time
+  order but classifies each root with the same time orientation a forward run would use.
 - `EventOptions`: `direction = Any`, `tol = 1e-12` (absolute time width of the bisection bracket,
   not a bound on event-time error), `max_iter = 80`.
 - `EventReport<S>`: `{ state, t, g, steps, rejected, dt_next, found, exhausted, stop, nfev }`.
@@ -248,15 +251,18 @@ let report = sim.rk45_event(
   `state` is the dense-output state at the root, `stop = StopReason.Event`, `found = true`, and
   `dt_next` comes from the bracketing attempt.
 - `sim.locate_event(dense, event, t, dt, event_options) -> Option<EventHit<S>>` locates the first
-  qualifying zero inside one `Dense` step (`EventHit { t, state, g }`); `locate_event` also works
-  on dense steps from backward `rk45_step` calls, while `rk45_event` itself is forward-only.
+  qualifying zero inside one `Dense` step (`EventHit { t, state, g }`). It works for forward and
+  backward dense steps with time-based direction; a zero at the step start is excluded and a
+  zero at the step end is included.
+- `rk45_event` supports backward runs (`t1 < t0`): the first qualifying crossing encountered in
+  integration order is reported, `t0` zeros stay suppressed, and no crossing matches `rk45` in
+  reverse. `rk853_event` is forward-only (`t1 >= t0`).
 - **DOP853 events**: `sim.rk853_event(f, event, t0, y0, t1, options, event_options)` mirrors
   `rk45_event` with DOP853, and `sim.locate_event853(dense, event, t, dt, event_options)` works
-  on `Dense853` (including dense steps from backward `rk853_step`). Accuracy is limited by the
-  degree-7 `O(dt^8)` interpolant; without a crossing the run matches `rk853` (same `nfev`). A
-  zero exactly at an accepted step endpoint uses the accepted state with no extra calls; an
-  interior crossing builds the interpolant (three extra evaluations of `f`) and includes them in
-  `report.nfev`. `rk853_event` is forward-only (`t1 >= t0`).
+  on `Dense853` (forward and backward dense steps). Accuracy is limited by the degree-7
+  `O(dt^8)` interpolant; without a crossing the run matches `rk853` (same `nfev`). A zero exactly
+  at an accepted step endpoint uses the accepted state with no extra calls; an interior crossing
+  builds the interpolant (three extra evaluations of `f`) and includes them in `report.nfev`.
 - Limitations: zeros at `t0` are not reported (`g(t0, y0) == 0` is suppressed); crossings are
   detected from endpoint signs, so an even number of roots inside one step can be missed (bound
   step size with `dt_max` for oscillatory `g`); event-time accuracy is limited by the dense
@@ -286,9 +292,12 @@ let report = sim.rk45_hybrid(cannon, ground, 0.0, math.DVec2.new(0.0, 10.0), 100
   nfev }`. `events` counts callback invocations (including Stop); `nfev` counts calls to `f`
   (including the extra derivative evaluation after a `Reset`).
 - `on_event` is an inline closure or named function receiving `EventHit<S>` by value; it is never
-  stored and cannot fail. Same forward-only, `t0` suppression, endpoint-bracketing and `O(dt^5)`
-  accuracy limits as `rk45_event`; at most one crossing is reported per accepted step, and a fixed
-  probe fraction means Zeno-like arcs shorter than the probe stop firing callbacks.
+  stored and cannot fail. Same `t0` suppression, endpoint-bracketing and `O(dt^5)` accuracy
+  limits as `rk45_event`; at most one crossing is reported per accepted step, and a fixed probe
+  fraction means Zeno-like arcs shorter than the probe stop firing callbacks.
+- Backward runs (`t1 < t0`) are supported: roots are encountered in decreasing time with
+  time-based `Direction`, `Continue`/`Stop`/`Reset` behave as in forward runs, and a `Reset`
+  step magnitude is capped by the signed remaining interval.
 - A non-finite derivative stops the run with `stop = StopReason.NonFinite`; a reset that cannot
   advance time stalls cleanly with `stop = StopReason.Stalled`.
 
@@ -431,9 +440,9 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: backward event runs, hybrid callbacks for DOP853, buffered trajectory output
-  (use `rk45_times`, `rk853_times` or `rk45_each` with caller-owned storage), and ROS23 dense
-  output/events.
+- Not shipped yet: backward runs for `rk853_event`, hybrid callbacks for DOP853, buffered
+  trajectory output (use `rk45_times`, `rk853_times` or `rk45_each` with caller-owned storage),
+  and ROS23 dense output/events.
 
 ## Comparison with other ecosystems
 
@@ -460,7 +469,7 @@ push and record.
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
 | Events / root finding | terminal events on DOPRI5/DOP853 dense output and hybrid continue/stop/reset callbacks on DOPRI5 | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
-| Backward integration | yes (`rk45`, `rk853`, `rk45_each`, `rk45_times`) | yes |
+| Backward integration | yes (`rk45`, `rk853`, `rk45_each`, `rk45_times`, `rk45_event`, `rk45_hybrid`; `rk853_event` forward-only) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
 | Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times` (`t_eval`-style dense sampling), `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
@@ -468,9 +477,9 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: backward event runs, dense segments for buffered output, hybrid
-multi-event robustness, hybrid callbacks for DOP853, and higher-order or precision-aware stiff
-follow-ups (`docs/STIFF.md`).
+Next steps, in priority order: dense segments for buffered output, hybrid multi-event
+robustness, hybrid callbacks for DOP853, backward runs for `rk853_event`, and higher-order or
+precision-aware stiff follow-ups (`docs/STIFF.md`).
 
 ## Examples
 
@@ -486,10 +495,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.9.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.10.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.9.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.10.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -523,21 +532,23 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
-`dop853_drivers_tests.blood`, `dop853_events_tests.blood`): 127 tests covering convergence order
-of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in fixed-step and driver form,
-symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity), exact solutions, symplectic
-energy envelopes, time reversibility including time-dependent forcing, a circular orbit,
-velocity-dependent drag, multi-scale per-component tolerances, dense-output accuracy and
-extrapolation for DOPRI5 and DOP853, controller and initial-step behavior, `dt0` / `dt_max` and
-default first steps, evaluation counts and stop reasons, rejection and exhaustion, backward
-integration, event location and direction filtering on DOPRI5 and DOP853 (including dense-stage
-`nfev` accounting for DOP853), hybrid continue/stop/reset callbacks (bouncing ball), the
-observer (`rk45_each`, `rk853_each`), requested-time sampling and its validation (`rk45_times`,
-`rk853_times` including dense-stage `nfev` accounting), N-body
-acceleration/energy/orbit/momentum and allocation behavior, stiff
-linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and stop reasons,
-overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
-interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`.
+`dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`): 133
+tests covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
+fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
+exact solutions, symplectic energy envelopes, time reversibility including time-dependent
+forcing, a circular orbit, velocity-dependent drag, multi-scale per-component tolerances,
+dense-output accuracy and extrapolation for DOPRI5 and DOP853, controller and initial-step
+behavior, `dt0` / `dt_max` and default first steps, evaluation counts and stop reasons, rejection
+and exhaustion, backward integration (including backward event/hybrid runs with time-based
+direction, `t0` suppression, Stop/Continue/Reset and backward dense-step location), event
+location and direction filtering on DOPRI5 and DOP853 (including dense-stage `nfev` accounting
+for DOP853), hybrid continue/stop/reset callbacks (bouncing ball), the observer (`rk45_each`,
+`rk853_each`), requested-time sampling and its validation (`rk45_times`, `rk853_times` including
+dense-stage `nfev` accounting), N-body acceleration/energy/orbit/momentum and allocation
+behavior, stiff linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and
+stop reasons, overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets,
+and Hermite interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in
+`src/bench.blood`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, module boundaries and review
 gate. Version history is in [CHANGELOG.md](CHANGELOG.md).

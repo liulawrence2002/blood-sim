@@ -1,0 +1,121 @@
+/// Hermetic tests for backward event and hybrid runs (direction defined in increasing time).
+namespace sim.tests
+
+priv fn backward_origin_event(t: f64, y: f64) -> f64 { t }
+
+priv fn backward_half_time_event(t: f64, y: f64) -> f64 { t - 0.5 }
+
+priv fn backward_continue_event(hit: sim.EventHit<f64>) -> sim.EventAction<f64> {
+    sim.EventAction.Continue
+}
+
+test "locate_event and locate_event853 handle backward dense steps" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+
+    let step = sim.rk45_step(exp_field, 1.0, std.f64.E, -0.25, options)
+    let hit = sim.locate_event(step.dense, { _, y => y - 2.5 }, 1.0, -0.25, rising)
+    assert hit.is_some()
+    if hit is .Some(found) {
+        assert near(found.t, std.f64.ln(2.5), 1.0e-5)
+        assert near(found.state, 2.5, 1.0e-5)
+    }
+    assert sim.locate_event(step.dense, { _, y => y - 2.5 }, 1.0, -0.25, falling).is_none()
+
+    let step8 = sim.rk853_step(exp_field, 1.0, std.f64.E, -0.25, options)
+    let hit8 = sim.locate_event853(step8.dense, { _, y => y - 2.5 }, 1.0, -0.25, rising)
+    assert hit8.is_some()
+    if hit8 is .Some(found) {
+        assert near(found.t, std.f64.ln(2.5), 1.0e-8)
+        assert near(found.state, 2.5, 1.0e-8)
+    }
+    assert sim.locate_event853(step8.dense, { _, y => y - 2.5 }, 1.0, -0.25, falling).is_none()
+}
+
+test "rk45_event backward selects crossings by time orientation" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.05, ..sim.Options.default() }
+    let falling = sim.rk45_event(zero_field, cos_event, 10.0, 0.0, 0.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    assert falling.found && falling.stop == sim.StopReason.Event
+    assert near(falling.t, 5.0 * std.f64.PI * 0.5, 1.0e-8)
+
+    let rising = sim.rk45_event(zero_field, cos_event, 10.0, 0.0, 0.0, options, sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() })
+    assert rising.found && rising.stop == sim.StopReason.Event
+    assert near(rising.t, 3.0 * std.f64.PI * 0.5, 1.0e-8)
+
+    let any = sim.rk45_event(zero_field, cos_event, 10.0, 0.0, 0.0, options, sim.EventOptions.default())
+    assert any.found
+    assert near(any.t, 5.0 * std.f64.PI * 0.5, 1.0e-8)
+}
+
+test "rk45_event backward stops at the same root state as forward" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let backward = sim.rk45_event(exp_field, { _, y => y - 1.2 }, 1.0, std.f64.E, 0.0, options, rising)
+    assert backward.found && backward.stop == sim.StopReason.Event
+    assert near(backward.t, std.f64.ln(1.2), 1.0e-8)
+    assert near(backward.state, 1.2, 1.0e-8)
+
+    let forward = sim.rk45_event(exp_field, { _, y => y - 1.2 }, 0.0, 1.0, 1.0, options, rising)
+    assert forward.found
+    assert near(forward.t, backward.t, 1.0e-8)
+    assert near(forward.state, backward.state, 1.0e-8)
+
+    let wrong = sim.rk45_event(exp_field, { _, y => y - 1.2 }, 1.0, std.f64.E, 0.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    assert !wrong.found && wrong.stop == sim.StopReason.ReachedEnd
+    assert wrong.t == 0.0
+    assert near(wrong.state, 1.0, 1.0e-9)
+}
+
+test "rk45_event backward suppresses a root at t0" {
+    let report = sim.rk45_event(zero_field, backward_origin_event, 0.0, 0.0, -1.0, sim.Options.default(), sim.EventOptions.default())
+    assert !report.found && !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
+    assert report.t == -1.0
+    assert report.g == -1.0
+}
+
+test "rk45_hybrid backward supports Stop, Continue and Reset" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+
+    let stopped = sim.rk45_hybrid(zero_field, backward_half_time_event, 1.0, 1.0, 0.0, options, rising) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert stopped.stopped && stopped.stop == sim.StopReason.Event
+    assert stopped.events == 1u64
+    assert near(stopped.t, 0.5, 1.0e-9)
+    assert stopped.state == 1.0
+
+    let continued = sim.rk45_hybrid(zero_field, backward_half_time_event, 1.0, 1.0, 0.0, options, rising) { _hit =>
+        sim.EventAction.Continue
+    }
+    assert !continued.stopped && !continued.exhausted
+    assert continued.stop == sim.StopReason.ReachedEnd
+    assert continued.events == 1u64
+    assert continued.t == 0.0 && continued.state == 1.0
+
+    let hits: Vec<f64> = []
+    let reset = sim.rk45_hybrid(zero_field, backward_half_time_event, 1.0, 1.0, 0.0, options, rising) { hit =>
+        hits.push(hit.t)
+        sim.EventAction.Reset(42.0)
+    }
+    assert !reset.stopped && !reset.exhausted
+    assert reset.stop == sim.StopReason.ReachedEnd
+    assert reset.events == 1u64
+    assert near(hits[0], 0.5, 1.0e-9)
+    assert reset.t == 0.0 && reset.state == 42.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn backward_events_once() -> f64 {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let a = sim.rk45_event(exp_field, { _, y => y - 1.2 }, 1.0, std.f64.E, 0.0, options, rising)
+    let b = sim.rk45_hybrid(zero_field, backward_half_time_event, 1.0, 1.0, 0.0, options, rising, backward_continue_event)
+    a.t + b.events.to_f64()
+}
+
+test "backward event and hybrid runs allocate nothing" {
+    assert backward_events_once() > 0.0
+}
