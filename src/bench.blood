@@ -1,0 +1,115 @@
+/// Benchmarks for `blood bench`. Each `bench_*` runs one solver configuration per step and
+/// returns an accumulator derived from the result so the work cannot be elided.
+namespace sim
+
+priv fn bench_decay(t: f64, y: f64) -> f64 { -y }
+
+priv fn bench_lorenz(t: f64, s: math.DVec3) -> math.DVec3 {
+    math.DVec3.new(10.0 * (s.y - s.x), s.x * (28.0 - s.z) - s.y, s.x * s.y - (8.0 / 3.0) * s.z)
+}
+
+priv fn bench_gravity(t: f64, x: math.DVec2) -> math.DVec2 {
+    let r = x.length()
+    x.scale(-1.0 / (r * r * r))
+}
+
+priv fn bench_oscillator(t: f64, s: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(s.y, -s.x)
+}
+
+/// Fixed-step RK4 on y' = -y over [0, 1] with 100 steps.
+pub fn bench_rk4_decay(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let y = loop (i: u64 = 0, y: f64 = 1.0) {
+            if i == 100u64 { break y }
+            continue(i + 1u64, rk4_step(bench_decay, i.to_f64() * 0.01, y, 0.01))
+        }
+        acc = acc ^ y.to_bits()
+    }
+    acc
+}
+
+/// Adaptive DOPRI5 on y' = -y over [0, 1] at the default tolerances.
+pub fn bench_rk45_decay(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-8, atol: 1.0e-10, ..Options.default() }
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = rk45(bench_decay, 0.0, 1.0, 1.0, options)
+        acc = acc ^ r.state.to_bits().wrapping_add(r.nfev)
+    }
+    acc
+}
+
+/// Adaptive DOPRI5 on the harmonic oscillator over [0, 10].
+pub fn bench_rk45_oscillator(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-9, atol: 1.0e-11, ..Options.default() }
+    let start = math.DVec2.new(1.0, 0.0)
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = rk45(bench_oscillator, 0.0, start, 10.0, options)
+        acc = acc ^ r.state.x.to_bits().wrapping_add(r.nfev)
+    }
+    acc
+}
+
+/// Adaptive DOP853 on the Lorenz attractor over [0, 10] at tight tolerances.
+pub fn bench_rk853_lorenz(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-10, atol: 1.0e-12, ..Options.default() }
+    let start = math.DVec3.new(1.0, 1.0, 1.0)
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = rk853(bench_lorenz, 0.0, start, 10.0, options)
+        acc = acc ^ r.state.x.to_bits().wrapping_add(r.state.z.to_bits()).wrapping_add(r.nfev)
+    }
+    acc
+}
+
+/// Velocity Verlet on a circular gravity orbit with 4000 steps over one period.
+pub fn bench_verlet_orbit(mut b: std.perf.Bencher) -> u64 {
+    let steps: u64 = 4000u64
+    let dt = std.f64.TAU / steps.to_f64()
+    let start = Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let acc: u64 = 0u64
+    while b.step() {
+        let p = loop (i: u64 = 0, p: Particle<math.DVec2> = start) {
+            if i == steps { break p }
+            continue(i + 1u64, velocity_verlet_step(bench_gravity, i.to_f64() * dt, p, dt))
+        }
+        acc = acc ^ p.pos.x.to_bits().wrapping_add(p.pos.y.to_bits())
+    }
+    acc
+}
+
+/// Yoshida-4 on the same circular gravity orbit with 4000 steps over one period.
+pub fn bench_yoshida4_orbit(mut b: std.perf.Bencher) -> u64 {
+    let steps: u64 = 4000u64
+    let dt = std.f64.TAU / steps.to_f64()
+    let start = Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let acc: u64 = 0u64
+    while b.step() {
+        let p = loop (i: u64 = 0, p: Particle<math.DVec2> = start) {
+            if i == steps { break p }
+            continue(i + 1u64, yoshida4_step(bench_gravity, i.to_f64() * dt, p, dt))
+        }
+        acc = acc ^ p.pos.x.to_bits().wrapping_add(p.pos.y.to_bits())
+    }
+    acc
+}
+
+/// N-body leapfrog on three softened bodies for 1000 steps.
+pub fn bench_nbody_three_bodies(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let bodies: [Body<math.DVec2>; 3] = [
+            Body.new(1.0, math.DVec2.new(-1.0, 0.0), math.DVec2.new(0.0, -0.5)),
+            Body.new(1.0, math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 0.5)),
+            Body.new(0.5, math.DVec2.new(0.0, 1.5), math.DVec2.new(0.0, 0.0)),
+        ]
+        for _ in 0..1000 {
+            nbody_step(mut bodies, 1.0, 0.1, 0.01)
+        }
+        acc = acc ^ bodies[0].particle.pos.x.to_bits()
+    }
+    acc
+}

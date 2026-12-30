@@ -6,6 +6,7 @@ Runnable programs that depend on `sim` through the workspace. Run them from the 
 blood run examples.orbit.main    # symplectic gravity orbit + energy
 blood run examples.bounce.main   # hybrid bouncing ball with Reset/Stop callbacks
 blood run examples.lorenz.main   # DOP853 on the Lorenz attractor
+blood run examples.nbody.main    # three-body softened gravity with N-body leapfrog
 ```
 
 Each file is a separate `examples.*` namespace. They are checked by `blood check`, and the CI

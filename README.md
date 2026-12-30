@@ -7,7 +7,8 @@ Continuous-time simulation for [Blood](https://blood-lang.org): fixed-step ODE i
 adaptive Dormand-Prince 5(4) solver with per-component error control, PI step-size control,
 FSAL reuse, quartic dense output, terminal and hybrid event callbacks, an accepted-step observer,
 forward and backward time, a high-order Dormand-Prince 8(5,3) solver with degree-7 dense output,
-symplectic particle mechanics (including fourth-order Yoshida) and Hermite interpolation.
+symplectic particle mechanics (including fourth-order Yoshida), Hermite interpolation, requested-time
+dense sampling and N-body gravity helpers.
 
 Pure Blood, `caps: []`, zero FFI, zero `unsafe`, and every step and driver loop allocates
 nothing. The only dependency is the first-party `math` package (for `DVec2`, `DVec3`, `Vec2` and
@@ -26,7 +27,10 @@ Built and tested with Blood `0.0.28`.
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
+| `times.blood` | `rk45_times` (dense-output sampling at requested times) |
 | `mechanics.blood` | `Particle<S>` (`pos`, `vel`), `Particle.at/new/derivative/kinetic_energy/hermite`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step` |
+| `nbody.blood` | `Body<S>`, `Body.at/new`, `nbody_accel`, `nbody_step`, `nbody_energy` (pairwise gravity, softening, leapfrog) |
+| `bench.blood` | `bench_*` entry points for `blood bench` |
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the modules share private helpers and
 how the driver contracts fit together.
@@ -250,6 +254,54 @@ reported). It is an inline closure or named function; it cannot fail. With a no-
 driver allocates nothing and matches `rk45` (including the PI controller, automatic first step,
 `stop` and `nfev`). Forward or backward.
 
+## Sampling at requested times (`rk45_times`)
+
+`sim.rk45_times` integrates like `rk45` and calls `on_sample(t, y)` at each time in a sorted
+slice, using the dense output of the accepted step that covers it. Steps are not shortened to hit
+requested times, and multiple requested times inside one step are all sampled from its
+interpolant. Forward or backward.
+
+```blood
+let samples: Vec<f64> = []
+let report = sim.rk45_times(decay, 0.0, 1.0, 1.0, options, [0.0, 0.25, 0.5, 1.0]) { t, y =>
+    samples.push(y)
+}?
+```
+
+`times` must be non-decreasing for a forward run (non-increasing backward) and lie within
+`[t0, t1]`; otherwise the call fails with `std.Malformed { at }` naming the first offending
+index. Duplicates are allowed; times equal to `t0` sample `y0` before any step, and times equal to
+`t1` sample the final state. Rejected attempts never sample. If the run exhausts early, later
+times are left unsampled. The integration matches `rk45_each` with a no-op observer (same
+controllers, first step, diagnostics and `nfev`).
+
+## N-body gravity (`nbody_*`)
+
+Pairwise Newtonian gravity with optional softening, a symplectic leapfrog step and total energy:
+
+```blood
+let bodies: [sim.Body<math.DVec2>; 3] = [
+    sim.Body.new(1.0, math.DVec2.new(-1.0, 0.0), math.DVec2.new(0.0, -0.5)),
+    sim.Body.new(1.0, math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 0.5)),
+    sim.Body.new(0.5, math.DVec2.new(0.0, 1.5), math.DVec2.new(0.0, 0.0)),
+]
+let e0 = sim.nbody_energy(bodies, 1.0, 0.1)
+sim.nbody_step(mut bodies, 1.0, 0.1, 0.005)       // kick-drift-kick, 2 force passes, no allocation
+let a0 = sim.nbody_accel(bodies, 0u64, 1.0, 0.1)  // acceleration on one body
+```
+
+- `Body<S>` is `{ mass, particle }`; `Body.at(mass, pos)` starts at rest, `Body.new(mass, pos,
+  vel)` sets velocity. Works with any `Space` state (`f64`, `math.DVec2`, `math.DVec3`, ...).
+- `nbody_accel(bodies, i, g, softening)` sums
+  `g * m_j * (x_j - x_i) / (|x_j - x_i|^2 + softening^2)^(3/2)` over `j != i`.
+- `nbody_step(bodies, g, softening, dt)` performs one velocity-Verlet step in place: half kick,
+  drift, half kick. The pairwise kick applies equal and opposite impulses to each pair, so total
+  linear momentum is conserved to rounding; the step is time-reversible.
+- `nbody_energy(bodies, g, softening)` returns kinetic plus softened potential energy.
+- Requires finite non-negative `g` and `softening` (and `i < bodies.len()` for `nbody_accel`);
+  zero-distance pairs with zero softening contribute nothing instead of producing NaN.
+  Complexity is `O(N^2)` per force pass and every call allocates nothing.
+
 ## Particle mechanics (`x'' = a(t, x)`)
 
 ```blood
@@ -318,10 +370,13 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
   cannot advance `t0`.
 - `velocity_verlet_step`, `symplectic_euler_step` and `yoshida4_step` assume `a(t, x)`;
   velocity-dependent forces belong in `rk4_step` or `rk45`.
+- `rk45_times` fails with `std.Malformed { at }` when a requested time is out of range or out of
+  order for the integration direction. `nbody_accel`/`nbody_step`/`nbody_energy` require finite
+  non-negative `g` and `softening`; `nbody_accel` requires `i < bodies.len()`.
 - Not shipped yet: a stiff/implicit solver (a validated ROS23 prototype with `InnerProduct` and
   `Implicit<M>` traits and a matrix-free BiCGSTAB path exists on the `feat/stiff-spike` branch and
   is not part of this package surface yet), event/observer APIs on `rk853`, backward event runs,
-  multi-body force assembly, and buffered trajectory recording.
+  and buffered trajectory output (use `rk45_times` or `rk45_each` with caller-owned storage).
 
 ## Comparison with other ecosystems
 
@@ -343,14 +398,16 @@ SUNDIALS CVODE/ARKODE (stiff multistep/implicit, rootfinding). Sources and detai
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
 | Events / root finding | terminal events and hybrid continue/stop/reset callbacks on dense output | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
-| Backward integration | yes (`rk45`, `rk853`, `rk45_each`) | yes |
+| Backward integration | yes (`rk45`, `rk853`, `rk45_each`, `rk45_times`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
-| Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4 | odeint symplectic Euler/RKN; DiffEq symplectic |
+| Output / observer | `rk45_each`, `rk45_times` (`t_eval`-style dense sampling), `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
+| Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
+| N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, pairwise) | not in SciPy/Rust `ode_solvers`; DiffEq has `NBodySimulator` |
 | Stiff / implicit | prototype on `feat/stiff-spike` (not shipped) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
 Next steps, in priority order: review and promote the ROS23 stiff prototype, event/observer APIs
-on `rk853` and backward event runs, multi-body force helpers, and buffered trajectory output.
+on `rk853`, backward event runs, and buffered trajectory output (dense segments for plotting).
 
 ## Examples
 
@@ -360,14 +417,15 @@ The `examples/` workspace member contains runnable programs (see [examples/READM
 blood run examples.orbit.main    # symplectic gravity orbit + energy
 blood run examples.bounce.main   # hybrid bouncing ball with Reset/Stop callbacks
 blood run examples.lorenz.main   # DOP853 on the Lorenz attractor
+blood run examples.nbody.main    # three-body softened gravity with N-body leapfrog
 ```
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.5.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.6.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.5.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.6.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -395,19 +453,23 @@ blood test
 blood test --release
 blood lint
 blood run examples.orbit.main
+blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 ```
 
 Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
-`hybrid_tests.blood`): 83 tests covering convergence order of every stepper (Euler, midpoint,
-RK4, DOPRI5, DOP853, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity), exact
-solutions, symplectic energy envelopes, time reversibility including time-dependent forcing, a
-circular orbit, velocity-dependent drag, multi-scale per-component tolerances, dense-output
-accuracy and extrapolation for DOPRI5 and DOP853, controller and initial-step behavior, `dt0` /
-`dt_max` and default first steps, evaluation counts and stop reasons, rejection and exhaustion,
-backward integration, event location and direction filtering, hybrid continue/stop/reset
-callbacks (bouncing ball), the observer, overflow/subnormal span handling, non-finite
-derivatives, zero-allocation budgets, and Hermite interpolation.
+`hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`): 95 tests covering convergence
+order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, symplectic Euler, Verlet,
+Yoshida-4, and Hermite position/velocity), exact solutions, symplectic energy envelopes, time
+reversibility including time-dependent forcing, a circular orbit, velocity-dependent drag,
+multi-scale per-component tolerances, dense-output accuracy and extrapolation for DOPRI5 and
+DOP853, controller and initial-step behavior, `dt0` / `dt_max` and default first steps,
+evaluation counts and stop reasons, rejection and exhaustion, backward integration, event
+location and direction filtering, hybrid continue/stop/reset callbacks (bouncing ball), the
+observer, requested-time sampling and its validation, N-body acceleration/energy/orbit/momentum
+and allocation behavior, overflow/subnormal span handling, non-finite derivatives,
+zero-allocation budgets, and Hermite interpolation. `blood bench` discovers the `sim.bench_*`
+benchmarks in `src/bench.blood`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, module boundaries and review
 gate. Version history is in [CHANGELOG.md](CHANGELOG.md).

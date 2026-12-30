@@ -17,7 +17,10 @@ src/                   library modules, all in namespace sim
   events.blood           terminal event location and rk45_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
   observe.blood          rk45_each accepted-step observer
+  times.blood            rk45_times requested-time dense sampling
   mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Hermite interpolation
+  nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
+  bench.blood            bench_* entry points for blood bench
   tests/                 hermetic tests in namespace sim.tests
 examples/              runnable programs (own workspace member, depends on sim via .Path)
 docs/                  this file, COMPARISON.md, ROADMAP.md
@@ -41,6 +44,7 @@ does not change public paths. Tests live under `src/tests/` because the package 
 | `EventHit<S>` / `EventReport<S>` | Located crossing `{t, state, g}` and terminal event run result (adds `found`, `stop`, `nfev`). |
 | `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `stopped`). |
 | `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
+| `Body<S>` | `{mass, particle}` for `nbody_accel`, `nbody_step`, `nbody_energy`. |
 
 ## Shared internal helpers
 
@@ -105,12 +109,42 @@ modules. Changing a signature means updating every caller.
 - Callbacks are inline closures or named functions; stored closures cannot capture in Blood and
   callbacks cannot fail or be stored by the driver.
 
+## Requested-time sampling (`rk45_times`)
+
+`rk45_times` runs the same integration loop as `rk45_each` with an internal sampling index
+instead of an every-step callback. It validates `times` up front: each value must lie in
+`[t0, t1]` and be non-decreasing (forward) or non-increasing (backward); otherwise it fails with
+`std.Malformed { at: index }`. Times equal to `t0` are sampled from `y0` before any step; each
+accepted step then samples every remaining requested time at or before its end (`t_end = t1` on
+the last step) using `Dense.eval((s - t) / h)` (or `state` when `theta == 1`). Rejected attempts
+and non-finite stops sample nothing; an exhausted run leaves later times unsampled. The driver's
+`steps`, `rejected`, `nfev` and `stop` match `rk45_each` with a no-op observer.
+
+## N-body helpers (`nbody.blood`)
+
+`Body<S>` holds a mass and a `Particle<S>`. The pairwise kick iterates pairs `i < j`, computes
+the softened inverse-cube factor once and applies equal and opposite impulses to both bodies, so
+total linear momentum is conserved to rounding and no acceleration buffer is allocated. The
+kick-drift-kick step is velocity Verlet: half kick, drift, half kick (two force passes per
+step), second order and time-reversible for `softening >= 0`. `nbody_accel` uses the same pair
+formula for a single body; `nbody_energy` sums kinetic energy plus the softened potential
+`-g m_i m_j / sqrt(r^2 + softening^2)`. Zero-separation pairs with zero softening are skipped so
+they never produce NaN. All helpers are `O(N^2)` and allocation-free; `g` and `softening` require
+finite non-negative values, and `nbody_accel` requires `i < bodies.len()`.
+
+## Benchmarks
+
+`src/bench.blood` exposes `pub fn bench_*(mut b: std.perf.Bencher) -> u64` entry points discovered
+by `blood bench`: fixed RK4, DOPRI5 (decay, oscillator), DOP853 Lorenz, Verlet/Yoshida orbits and
+the three-body N-body step. Each returns an accumulator derived from the result so the solver
+work cannot be elided. Use `blood bench --save NAME` / `--compare NAME` to catch regressions.
+
 ## Testing strategy
 
 - Tests live in `src/tests/*_tests.blood` (namespace `sim.tests`). Shared helpers: `near`
   (`ode_tests.blood`), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field`
   (`adaptive_tests.blood`), `harmonic_accel`/`harmonic_field`/`forced_accel`
-  (`mechanics_tests.blood`). Feature helpers are prefixed `dop853_` and `hybrid_`.
+  (`mechanics_tests.blood`). Feature helpers are prefixed `dop853_`, `hybrid_` and `nbody_`.
 - Assert observable behavior: convergence-order ratios, closed-form solutions, energy envelopes
   over a whole run, event times, `nfev`/`stop`, allocation budgets. Avoid pinning controller
   constants or a single phase.

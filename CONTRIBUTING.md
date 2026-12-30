@@ -19,12 +19,16 @@ blood test --release
 blood run examples.orbit.main
 blood run examples.bounce.main
 blood run examples.lorenz.main
+blood run examples.nbody.main
+blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 ```
 
 ## Layout and boundaries
 
 - `src/` holds the library modules (namespace `sim`). `src/tests/` holds the hermetic tests in
-  `namespace sim.tests`.
+  `namespace sim.tests`. `src/bench.blood` holds the `bench_*` functions discovered by
+  `blood bench`; `src/times.blood` and `src/nbody.blood` are leaf modules that build on the
+  shared helpers without changing them.
 - `adaptive.blood` owns `Options`, `Report`, `StopReason`, `step_factor`, `first_step`,
   `cap_step`, `rk45_attempt` and the DOPRI5 driver. `observe.blood`, `events.blood`,
   `hybrid.blood` and `dop853.blood` reuse those private helpers; signature changes must update

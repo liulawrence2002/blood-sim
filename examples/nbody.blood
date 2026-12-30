@@ -1,0 +1,18 @@
+/// Three-body softened gravity with the allocation-free N-body leapfrog step.
+///
+/// Run from the repository root: `blood run examples.nbody.main`
+namespace examples.nbody
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bodies: [sim.Body<math.DVec2>; 3] = [
+        sim.Body.new(1.0, math.DVec2.new(-1.0, 0.0), math.DVec2.new(0.1, 0.2)),
+        sim.Body.new(2.0, math.DVec2.new(1.0, 0.0), math.DVec2.new(-0.2, 0.1)),
+        sim.Body.new(0.5, math.DVec2.new(0.0, 1.5), math.DVec2.new(0.3, -0.4)),
+    ]
+    let e0 = sim.nbody_energy(bodies, 1.0, 0.1)
+    for _ in 0..2000 {
+        sim.nbody_step(mut bodies, 1.0, 0.1, 0.005)
+    }
+    let e1 = sim.nbody_energy(bodies, 1.0, 0.1)
+    std.sys.Stdio.write_out("energy: $e0 -> $e1\n")?
+}

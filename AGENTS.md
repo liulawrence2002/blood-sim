@@ -15,9 +15,12 @@ Layout:
 - `src/events.blood` — terminal events on dense output: `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>` (with `stop`/`nfev`), `locate_event`, `rk45_event` (forward only).
 - `src/hybrid.blood` — hybrid callbacks: `EventAction<S>`, `HybridReport<S>` (with `stop`/`nfev`), `rk45_hybrid` (Continue/Stop/Reset, root-at-start probe `HYBRID_PROBE` via dense output).
 - `src/observe.blood` — `rk45_each` (forward/backward accepted-step observer, same controllers/diagnostics as `rk45`).
+- `src/times.blood` — `rk45_times` (dense sampling at sorted requested times, forward/backward; fails `std.Malformed { at }` on invalid/misordered times; same loop/diagnostics as `rk45_each` with no-op observer).
 - `src/mechanics.blood` — `Particle<S>` (`pos`/`vel`, a `Space`; scaled error is max of position and velocity measures), `Particle.at/new/derivative/hermite/kinetic_energy`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step`. Hermite: position `O(dt^4)`, velocity `O(dt^3)` off center.
-- `src/tests/*_tests.blood` — hermetic tests in `namespace sim.tests`. Shared helpers: `near` (ode_tests), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field` (adaptive_tests), `harmonic_accel`/`harmonic_field`/`forced_accel` (mechanics_tests). Feature helpers are prefixed (`dop853_`, `hybrid_`).
-- `examples/` — separate workspace member (`examples.orbit`, `examples.bounce`, `examples.lorenz`); run with `blood run examples.orbit.main` etc. Run examples after changing drivers.
+- `src/nbody.blood` — `Body<S>` (`mass`, `particle`), `Body.at/new`, `nbody_accel`, `nbody_step` (kick-drift-kick pairwise gravity, in-place), `nbody_energy`. Requires finite non-negative `g`/`softening`; zero-separation pairs with zero softening skipped; allocation-free.
+- `src/bench.blood` — `bench_*` functions for `blood bench` (RK4, DOPRI5, DOP853, Verlet, Yoshida-4, N-body). Verify with `blood bench -k bench_ --samples 1 --warmup-ms 10 --min-ms 10`.
+- `src/tests/*_tests.blood` — hermetic tests in `namespace sim.tests`. Shared helpers: `near` (ode_tests), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field` (adaptive_tests), `harmonic_accel`/`harmonic_field`/`forced_accel` (mechanics_tests). Feature helpers are prefixed (`dop853_`, `hybrid_`, `nbody_`).
+- `examples/` — separate workspace member (`examples.orbit`, `examples.bounce`, `examples.lorenz`, `examples.nbody`); run with `blood run examples.orbit.main` etc. Run examples after changing drivers.
 - `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md. Update CHANGELOG.md and README.md for user-facing changes.
 - `STIFF_DESIGN.md` and the ROS23 prototype live on branch `feat/stiff-spike`, not in this package surface.
 

@@ -3,6 +3,25 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.6.0 - 2026-12-30
+
+### Added
+
+- `rk45_times`: sample `Dense` output at a sorted slice of requested times (forward and
+  backward), without shrinking steps; invalid or misordered times fail with `std.Malformed`.
+- N-body helpers in `src/nbody.blood`: `Body<S>`, `Body.at`, `Body.new`, `nbody_accel`,
+  `nbody_step` (symplectic kick-drift-kick, pairwise momentum-conserving impulses) and
+  `nbody_energy`, all allocation-free with softening and zero-separation guards.
+- `src/bench.blood`: `blood bench` entry points for RK4, DOPRI5, DOP853, Verlet, Yoshida-4 and
+  three-body N-body.
+- `examples.nbody` workspace example.
+- Tests for requested-time sampling and N-body helpers; total 95 tests.
+
+### Changed
+
+- README, ARCHITECTURE, COMPARISON, ROADMAP, CONTRIBUTING and AGENTS document the new modules,
+  contracts and benchmark commands.
+
 ## 0.5.0 - 2026-12-30
 
 ### Changed
