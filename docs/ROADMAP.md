@@ -13,21 +13,21 @@
 | 0.6.1 | Continuous goal loop protocol (`docs/LOOP.md`) and issue ledger (`docs/ISSUES.md`) |
 | 0.7.0 | Stiff solver promoted: `InnerProduct`, `Implicit<M>`, ROS23 direct and matrix-free drivers with shared `Options`/`Report`/`StopReason`/exact `nfev`, `examples.stiff`, `docs/STIFF.md` |
 | 0.8.0 | DOP853 driver observability: `rk853_each` accepted-step observer and `rk853_times` requested-time sampler (degree-7 dense output, dense-stage `nfev` accounting) |
+| 0.9.0 | Terminal events on DOP853 dense output: `locate_event853`, `rk853_event` with shared direction/options/report and dense-stage `nfev` accounting |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Event location on DOP853.** Add terminal events (and later hybrid callbacks) on `Dense853`
-   with the same `Direction`/`EventOptions`/`EventReport` shape as `rk45_event`.
-2. **Backward event runs.** Events and hybrid callbacks are forward-only; define `Direction`
+1. **Backward event runs.** Events and hybrid callbacks are forward-only; define `Direction`
    semantics for decreasing time and test them.
-3. **Dense segments / buffered output.** `rk45_times` samples at requested times through a
+2. **Dense segments / buffered output.** `rk45_times` samples at requested times through a
    callback; a `rk45_segments`-style API handing out `(t, dt, Dense<S>)` would let callers build
    a reusable interpolant or plot buffer.
-4. **Hybrid robustness.** Multiple event functions, a configurable root-at-start probe or
+3. **Hybrid robustness.** Multiple event functions, a configurable root-at-start probe or
    adaptive probe for short arcs (Zeno guard), and documented state-reset accuracy limits.
+4. **Hybrid callbacks for DOP853.** Continue/Stop/Reset state resets on `Dense853` events.
 5. **Stiff follow-ups.** `Implicit` impls for `f32`/`Vec2`/`Vec3`, precision-aware inner
    tolerance and preconditioning, user-supplied Jacobian/JVP, ROS23 dense output/events, and
    higher-order stiff methods (Radau/Rodas) later.

@@ -26,7 +26,7 @@ Built and tested with Blood `0.0.28`.
 | `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
 | `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853`, `rk853_each`, `rk853_times` |
 | `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` |
-| `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event` |
+| `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
@@ -185,8 +185,9 @@ let middle = step.dense.eval(0.5) // degree-7 dense output, error O(dt^8)
   accepted step that covers them. Building that interpolant costs three extra calls to `f`, only
   on steps that contain an interior requested time, and those calls are included in `report.nfev`.
   Both report the same `stop` reasons and `nfev` conventions as `rk853`.
-- `rk853` still has no event API; terminal events on DOP853 dense output are the next issue
-  (`SIM-003`).
+- **Events**: `locate_event853` and `rk853_event` provide terminal event location on DOP853
+  degree-7 dense output with the same `Direction`, `EventOptions` and `EventReport` shape as the
+  DOPRI5 event helpers (details in the Events section below).
 
 ## Stiff integration (`ros23`, ROS23)
 
@@ -222,9 +223,10 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   are future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and
   references.
 
-## Events (`rk45_event`, `locate_event`)
+## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
 
-Stop at the first zero crossing of an event function `g(t, y)`, located on the dense output:
+Stop at the first zero crossing of an event function `g(t, y)`, located on the dense output
+(DOPRI5 or DOP853):
 
 ```blood
 fn cannon(t: f64, s: math.DVec2) -> math.DVec2 { math.DVec2.new(s.y, -0.5) } // x'' = -0.5
@@ -248,10 +250,18 @@ let report = sim.rk45_event(
 - `sim.locate_event(dense, event, t, dt, event_options) -> Option<EventHit<S>>` locates the first
   qualifying zero inside one `Dense` step (`EventHit { t, state, g }`); `locate_event` also works
   on dense steps from backward `rk45_step` calls, while `rk45_event` itself is forward-only.
+- **DOP853 events**: `sim.rk853_event(f, event, t0, y0, t1, options, event_options)` mirrors
+  `rk45_event` with DOP853, and `sim.locate_event853(dense, event, t, dt, event_options)` works
+  on `Dense853` (including dense steps from backward `rk853_step`). Accuracy is limited by the
+  degree-7 `O(dt^8)` interpolant; without a crossing the run matches `rk853` (same `nfev`). A
+  zero exactly at an accepted step endpoint uses the accepted state with no extra calls; an
+  interior crossing builds the interpolant (three extra evaluations of `f`) and includes them in
+  `report.nfev`. `rk853_event` is forward-only (`t1 >= t0`).
 - Limitations: zeros at `t0` are not reported (`g(t0, y0) == 0` is suppressed); crossings are
   detected from endpoint signs, so an even number of roots inside one step can be missed (bound
-  step size with `dt_max` for oscillatory `g`); event-time accuracy is limited by the `O(dt^5)`
-  dense interpolant; rejected attempts do not call `event`.
+  step size with `dt_max` for oscillatory `g`); event-time accuracy is limited by the dense
+  interpolant (`O(dt^5)` for DOPRI5, `O(dt^8)` for DOP853); rejected attempts do not call
+  `event`.
 
 ## Hybrid events (`rk45_hybrid`)
 
@@ -421,8 +431,8 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: event APIs on `rk853`, backward event runs, buffered trajectory output (use
-  `rk45_times`, `rk853_times` or `rk45_each` with caller-owned storage), and ROS23 dense
+- Not shipped yet: backward event runs, hybrid callbacks for DOP853, buffered trajectory output
+  (use `rk45_times`, `rk853_times` or `rk45_each` with caller-owned storage), and ROS23 dense
   output/events.
 
 ## Comparison with other ecosystems
@@ -448,7 +458,7 @@ push and record.
 | Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
 | Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (particles) | yes (orders 4-7) |
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
-| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on dense output | SciPy events, DiffEq callbacks, CVODE rootfinding |
+| Events / root finding | terminal events on DOPRI5/DOP853 dense output and hybrid continue/stop/reset callbacks on DOPRI5 | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Backward integration | yes (`rk45`, `rk853`, `rk45_each`, `rk45_times`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
@@ -458,9 +468,9 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: terminal event location on DOP853 dense output, backward event
-runs, dense segments for buffered output, hybrid multi-event robustness, and higher-order or
-precision-aware stiff follow-ups (`docs/STIFF.md`).
+Next steps, in priority order: backward event runs, dense segments for buffered output, hybrid
+multi-event robustness, hybrid callbacks for DOP853, and higher-order or precision-aware stiff
+follow-ups (`docs/STIFF.md`).
 
 ## Examples
 
@@ -476,10 +486,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.8.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.9.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.8.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.9.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -513,14 +523,15 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blood`,
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
-`dop853_drivers_tests.blood`): 119 tests covering convergence order of every stepper (Euler,
-midpoint, RK4, DOPRI5, DOP853, ROS23 in fixed-step and driver form, symplectic Euler, Verlet,
-Yoshida-4, and Hermite position/velocity), exact solutions, symplectic energy envelopes, time
-reversibility including time-dependent forcing, a circular orbit, velocity-dependent drag,
-multi-scale per-component tolerances, dense-output accuracy and extrapolation for DOPRI5 and
-DOP853, controller and initial-step behavior, `dt0` / `dt_max` and default first steps,
-evaluation counts and stop reasons, rejection and exhaustion, backward integration, event
-location and direction filtering, hybrid continue/stop/reset callbacks (bouncing ball), the
+`dop853_drivers_tests.blood`, `dop853_events_tests.blood`): 127 tests covering convergence order
+of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in fixed-step and driver form,
+symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity), exact solutions, symplectic
+energy envelopes, time reversibility including time-dependent forcing, a circular orbit,
+velocity-dependent drag, multi-scale per-component tolerances, dense-output accuracy and
+extrapolation for DOPRI5 and DOP853, controller and initial-step behavior, `dt0` / `dt_max` and
+default first steps, evaluation counts and stop reasons, rejection and exhaustion, backward
+integration, event location and direction filtering on DOPRI5 and DOP853 (including dense-stage
+`nfev` accounting for DOP853), hybrid continue/stop/reset callbacks (bouncing ball), the
 observer (`rk45_each`, `rk853_each`), requested-time sampling and its validation (`rk45_times`,
 `rk853_times` including dense-stage `nfev` accounting), N-body
 acceleration/energy/orbit/momentum and allocation behavior, stiff

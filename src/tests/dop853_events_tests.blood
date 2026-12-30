@@ -1,0 +1,111 @@
+/// Hermetic tests for terminal event location on DOP853 dense output.
+namespace sim.tests
+
+priv fn dop853_event_decay(t: f64, y: f64) -> f64 { -y }
+
+priv fn dop853_event_half(t: f64, y: f64) -> f64 { y - 0.5 }
+
+priv fn dop853_event_rise(t: f64, y: f64) -> f64 { y + 1.0 }
+
+test "locate_event853 finds exp(t) = 1.2 on one dense step" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let step = sim.rk853_step(exp_field, 0.0, 1.0, 0.25, options)
+    let hit = sim.locate_event853(step.dense, { _, y => y - 1.2 }, 0.0, 0.25, sim.EventOptions.default())
+    assert hit.is_some()
+    if hit is .Some(found) {
+        assert near(found.t, std.f64.ln(1.2), 1.0e-9)
+        assert near(found.state, 1.2, 1.0e-9)
+        assert near(found.g, 0.0, 1.0e-9)
+    }
+    let none = sim.locate_event853(step.dense, { _, y => y + 1.0 }, 0.0, 0.25, sim.EventOptions.default())
+    assert none.is_none()
+}
+
+test "rk853_event stops at the terminal ground event of a projectile" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(0.0, 10.0)
+    let report = sim.rk853_event(cannon_field, ground_event, 0.0, start, 100.0, options, event_options)
+    assert report.found && !report.exhausted
+    assert report.stop == sim.StopReason.Event
+    assert near(report.t, 40.0, 1.0e-9)
+    assert near(report.state.x, 0.0, 1.0e-9)
+    assert near(report.state.y, -10.0, 1.0e-8)
+    assert near(report.g, 0.0, 1.0e-9)
+    assert report.steps > 0u64
+}
+
+test "rk853_event direction selects rising or falling crossings" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.1, ..sim.Options.default() }
+    let any = sim.rk853_event(zero_field, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions.default())
+    assert any.found && any.stop == sim.StopReason.Event
+    assert near(any.t, std.f64.PI * 0.5, 1.0e-8)
+
+    let falling = sim.rk853_event(zero_field, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    assert falling.found
+    assert near(falling.t, std.f64.PI * 0.5, 1.0e-8)
+
+    let rising = sim.rk853_event(zero_field, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() })
+    assert rising.found
+    assert near(rising.t, 3.0 * std.f64.PI * 0.5, 1.0e-8)
+}
+
+test "rk853_event without a crossing matches rk853 and counts calls" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let calls: u64 = 0
+    let report = sim.rk853_event({ (_t: f64, y: f64) -> f64 => { calls += 1; y } }, dop853_event_rise, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !report.found && !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
+    assert report.t == 1.0
+    assert near(report.state, std.f64.E, 1.0e-9)
+    assert calls == report.nfev
+    assert report.nfev == 2u64 + 12u64 * (report.steps + report.rejected)
+}
+
+test "rk853_event suppresses a root at t0 and handles zero span" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let start = sim.rk853_event(exp_field, { _, y => y - 1.0 }, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !start.found && start.stop == sim.StopReason.ReachedEnd
+    assert start.t == 1.0
+    assert near(start.state, std.f64.E, 1.0e-9)
+
+    let zero = sim.rk853_event(exp_field, { _, y => y - 1.0 }, 1.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !zero.found && !zero.exhausted && zero.steps == 0u64 && zero.nfev == 0u64
+    assert zero.stop == sim.StopReason.ReachedEnd && zero.t == 1.0 && zero.g == 0.0
+}
+
+test "rk853_event handles non-finite event and derivative functions" {
+    let options: sim.Options = sim.Options.default()
+    let nan_event_run = sim.rk853_event(exp_field, nan_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !nan_event_run.found && !nan_event_run.exhausted
+    assert nan_event_run.stop == sim.StopReason.ReachedEnd && nan_event_run.t == 1.0
+
+    let bad_field = sim.rk853_event(nan_field, cos_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default())
+    assert !bad_field.found && bad_field.exhausted
+    assert bad_field.stop == sim.StopReason.NonFinite && bad_field.steps == 0u64
+}
+
+test "rk853_event counts the three dense-stage calls on an interior crossing" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let calls: u64 = 0
+    let report = sim.rk853_event({ (_t: f64, y: f64) -> f64 => { calls += 1; -y } }, dop853_event_half, 0.0, 1.0, 2.0, options, sim.EventOptions.default())
+    assert report.found && report.stop == sim.StopReason.Event
+    assert near(report.t, std.f64.ln(2.0), 1.0e-9)
+    assert near(report.state, 0.5, 1.0e-9)
+    assert calls == report.nfev
+    assert report.nfev == 2u64 + 12u64 * (report.steps + report.rejected) + 3u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dop853_events_once() -> f64 {
+    let options: sim.Options = sim.Options { rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let step = sim.rk853_step(dop853_event_decay, 0.0, 1.0, 0.25, options)
+    let hit = sim.locate_event853(step.dense, dop853_event_half, 0.0, 0.25, sim.EventOptions.default())
+    let report = sim.rk853_event(dop853_event_decay, dop853_event_half, 0.0, 1.0, 2.0, options, sim.EventOptions.default())
+    let t = if hit is .Some(found) { found.t } else { 0.0 }
+    t + report.t
+}
+
+test "DOP853 event location and driver allocate nothing" {
+    assert dop853_events_once() > 0.0
+}

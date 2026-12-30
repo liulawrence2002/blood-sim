@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.9.0 - 2026-12-30
+
+### Added
+
+- Terminal events on DOP853 dense output: `locate_event853(dense, event, t, dt, event_options)`
+  and `rk853_event(f, event, t0, y0, t1, options, event_options)` in `src/events.blood`, sharing
+  `Direction`, `EventOptions`, `EventHit<S>` and `EventReport<S>` with the DOPRI5 helpers.
+- `rk853_event` mirrors `rk853` without crossings (same PI/I, Hairer first step, `StopReason`,
+  `nfev`); endpoint zeros use the accepted state with no extra calls, interior crossings build
+  the degree-7 interpolant (three extra evaluations) and include them in `nfev`.
+- 8 new tests in `src/tests/dop853_events_tests.blood` (127 total) for dense-step roots, terminal
+  projectile event, direction filtering, no-crossing parity, t0-zero suppression, zero span,
+  non-finite event/derivative, dense-stage `nfev` accounting and zero-allocation budgets.
+
 ## 0.8.0 - 2026-12-30
 
 ### Added

@@ -207,3 +207,146 @@ pub fn rk45_event<S: Space + Copy>(
         continue(t, y, attempt.dt_next, steps, rejected + 1, k1, g_prev, 0.0, used)
     }
 }
+
+/// Locate the first qualifying zero of `event(t, dense.eval(theta))` in one DOP853 dense step.
+///
+/// Same contract as `locate_event` (DOPRI5): `t` is the step start, `dt` its signed width,
+/// `event_options.direction` follows increasing `theta` (increasing time for a forward step),
+/// the bracket is refined by bisection until its time width is at most `event_options.tol` or
+/// `event_options.max_iter` iterations run, and an endpoint pair that does not bracket a
+/// qualifying crossing returns `None`. `dt` must be finite and nonzero, `t` finite,
+/// `event_options.tol` finite and positive, and `event_options.max_iter` positive (violations
+/// trap `requires_violation`).
+pub fn locate_event853<S: Space + Copy>(
+    dense: Dense853<S>,
+    event: (f64, S) -> f64,
+    t: f64,
+    dt: f64,
+    event_options: EventOptions,
+) -> Option<EventHit<S>>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let g0 = event(t, dense.eval(0.0))
+    let g1 = event(t + dt, dense.eval(1.0))
+    if !crossed(g0, g1, event_options.direction) {
+        return .None
+    }
+    if g1 == 0.0 {
+        let state = dense.eval(1.0)
+        return .Some(EventHit { t: t + dt, state, g: g1 })
+    }
+    let theta = loop (
+        i: u32 = 0u32,
+        lo: f64 = 0.0,
+        hi: f64 = 1.0,
+        glo: f64 = g0,
+    ) {
+        if i >= event_options.max_iter || (hi - lo) * std.f64.abs(dt) <= event_options.tol {
+            break 0.5 * (lo + hi)
+        }
+        let mid = 0.5 * (lo + hi)
+        if mid <= lo || mid >= hi {
+            break mid
+        }
+        let gm = event(t + mid * dt, dense.eval(mid))
+        if gm == 0.0 {
+            break mid
+        }
+        if crossed(glo, gm, event_options.direction) {
+            continue(i + 1u32, lo, mid, glo)
+        }
+        continue(i + 1u32, mid, hi, gm)
+    }
+    let state = dense.eval(theta)
+    let hit_t = t + theta * dt
+    let g = event(hit_t, state)
+    .Some(EventHit { t: hit_t, state, g })
+}
+
+/// Integrate from `t0` to `t1` (forward, `t1 >= t0`) with DOP853, stopping at the first
+/// qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract as `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts do not
+/// call `event`, endpoint signs must bracket the crossing (bound `dt_max` for oscillatory event
+/// functions), and event-time accuracy is limited by the degree-7 `O(dt^8)` dense interpolant.
+/// Without a crossing it matches `rk853` (same controller, first step, `stop` and `nfev`).
+/// A crossing at the accepted step endpoint uses the accepted state with no extra calls; an
+/// interior crossing builds the degree-7 interpolant (three extra evaluations of `f`) and adds
+/// those calls to `nfev`. Forward only. `EventReport.stop` is `Event` on a hit, `ReachedEnd` at
+/// `t1`, or `MaxSteps`/`Stalled`/`NonFinite` on early stops.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max`, `dt0`, finite positive
+/// `event_options.tol` and positive `max_iter`, with `t1 >= t0`, positive tolerances,
+/// non-negative `dt_max`/`dt0` and `max_steps > 0` (violations trap `requires_violation`).
+pub fn rk853_event<S: Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires t1 >= t0 && finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let k0 = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = t1 - t
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let last = dt >= left
+        let h = if last { left } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let core = dop853_core(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 12u64
+        if !std.f64.is_finite(core.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: core.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if core.error <= 1.0 {
+            let next_dt = cap_step(core.dt_next, options, 1.0)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, core.state)
+            if crossed(g_prev, g_end, event_options.direction) {
+                if g_end == 0.0 {
+                    break EventReport { state: core.state.clone(), t: t_end, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+                let dense = dop853_dense(f, t, y, h, core.state, core.ks)
+                let dense_used = used + 3u64
+                let hit = locate_event853(dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: dense_used }
+                }
+            }
+            if last {
+                break EventReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, core.error, used)
+        }
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, g_prev, 0.0, used)
+    }
+}

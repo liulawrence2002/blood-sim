@@ -16,7 +16,7 @@ runs under Blood's `Space` trait with no allocation.
 | Controller | PI (default) or I, Hairer-style initial step, `dt0` override | I-controller + initial-step heuristic | PI beta, auto `h` | controlled RK steppers | adaptive controllers | pluggable `SUNAdaptController` |
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dop853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
-| Events / root finding | terminal events + hybrid Continue/Stop/Reset on dense output | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
+| Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
 | Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`, `locate_event` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
 | Backward time | yes (`rk45`, `rk853`, `rk45_each`); events forward-only | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
@@ -31,8 +31,9 @@ runs under Blood's `Space` trait with no allocation.
   vectors and degree-7 interpolant come from `dop853_coefficients.py` (pinned commit recorded in
   `src/dop853.blood`). SciPy reports events as zeros of a continuous `event(t, y)` with
   `terminal` and `direction`, located on the dense solution; `sim.locate_event` / `rk45_event`
-  / `rk45_hybrid` follow the same shape for the DOPRI5 dense output. Stiff methods (`Radau`,
-  `BDF`, `LSODA`) need Jacobians and linear solves.
+  and `sim.locate_event853` / `rk853_event` follow the same shape for the DOPRI5 and DOP853
+  dense outputs, and `rk45_hybrid` adds state resets on DOPRI5. Stiff methods (`Radau`, `BDF`,
+  `LSODA`) need Jacobians and linear solves.
 - **Rust `ode_solvers` 0.6.3**: exposes `Rk4`, `Dopri5`, `Dopri853` with dense output orders 4 and
   7, a PI controller (`beta = 0.04` for Dopri5), `OutputType::{Dense, Sparse}`, and a
   `Result<Stats, IntegrationError>` return. `sim` mirrors the method set (minus Dop853's full

@@ -15,7 +15,7 @@ src/                   library modules, all in namespace sim
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
-  events.blood           terminal event location and rk45_event
+  events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
@@ -113,6 +113,14 @@ controller.
   guard, documented in README).
 - Callbacks are inline closures or named functions; stored closures cannot capture in Blood and
   callbacks cannot fail or be stored by the driver.
+- **DOP853 events** (`locate_event853`, `rk853_event`): same `Direction`/`EventOptions`/
+  `EventHit`/`EventReport` contract on `Dense853`, root found by bisection on `theta` with the
+  degree-7 interpolant. `rk853_event` mirrors `rk853` (`dop853_core`, 12 calls per attempt, PI/I,
+  Hairer first step, `StopReason`). Without a crossing `nfev` equals `rk853`. When an accepted
+  step brackets a crossing: a zero exactly at the step endpoint uses the accepted state (no
+  extra calls, `nfev = 2 + 12*(steps+rejected)` on automatic first step); an interior crossing
+  builds `dop853_dense` (3 extra evaluations) and includes them in `nfev` (`+3`). Forward-only
+  like `rk45_event`; `locate_event853` also accepts dense steps from backward `rk853_step`.
 
 ## Requested-time sampling (`rk45_times`)
 
