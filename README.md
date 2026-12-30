@@ -62,7 +62,7 @@ blood-sim/
 ├── src/                   # library modules (namespace sim)
 │   └── tests/             # hermetic tests (namespace sim.tests)
 ├── examples/              # runnable programs (own workspace member)
-├── docs/                  # architecture, comparison, roadmap
+├── docs/                  # architecture, comparison, roadmap, loop protocol, issue ledger
 ├── README.md, CHANGELOG.md, CONTRIBUTING.md, AGENTS.md, LICENSE
 └── .github/workflows/ci.yml
 ```
@@ -386,7 +386,12 @@ output models), Boost.Odeint (fixed/adaptive steppers, observers, integraters, s
 RKN), Julia `DifferentialEquations.jl` (large solver suite, callbacks, dense output, saveat) and
 SUNDIALS CVODE/ARKODE (stiff multistep/implicit, rootfinding). Sources and detailed notes are in
 [docs/COMPARISON.md](docs/COMPARISON.md); the prioritized next steps are in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+[docs/ROADMAP.md](docs/ROADMAP.md) and tracked in the issue ledger
+[docs/ISSUES.md](docs/ISSUES.md).
+
+A scheduled agent works through [docs/ISSUES.md](docs/ISSUES.md) one issue per run using the
+protocol in [docs/LOOP.md](docs/LOOP.md): sync, gate, write the test first, implement, verify,
+push and record.
 
 | Capability | `sim` v0.4.0 | SciPy / Rust `ode_solvers` / odeint / DiffEq |
 | --- | --- | --- |
@@ -422,10 +427,10 @@ blood run examples.nbody.main    # three-body softened gravity with N-body leapf
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.6.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.6.1` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.6.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.6.1 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)

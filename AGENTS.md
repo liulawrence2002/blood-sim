@@ -21,7 +21,7 @@ Layout:
 - `src/bench.blood` — `bench_*` functions for `blood bench` (RK4, DOPRI5, DOP853, Verlet, Yoshida-4, N-body). Verify with `blood bench -k bench_ --samples 1 --warmup-ms 10 --min-ms 10`.
 - `src/tests/*_tests.blood` — hermetic tests in `namespace sim.tests`. Shared helpers: `near` (ode_tests), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field` (adaptive_tests), `harmonic_accel`/`harmonic_field`/`forced_accel` (mechanics_tests). Feature helpers are prefixed (`dop853_`, `hybrid_`, `nbody_`).
 - `examples/` — separate workspace member (`examples.orbit`, `examples.bounce`, `examples.lorenz`, `examples.nbody`); run with `blood run examples.orbit.main` etc. Run examples after changing drivers.
-- `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md. Update CHANGELOG.md and README.md for user-facing changes.
+- `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md, LOOP.md (autonomous loop protocol), ISSUES.md (issue ledger and run log). Update CHANGELOG.md and README.md for user-facing changes; follow docs/LOOP.md when running a goal-loop issue.
 - `STIFF_DESIGN.md` and the ROS23 prototype live on branch `feat/stiff-spike`, not in this package surface.
 
 Style notes:

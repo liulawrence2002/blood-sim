@@ -3,6 +3,13 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.6.1 - 2026-12-30
+
+### Added
+
+- `docs/LOOP.md` (continuous improvement loop protocol) and `docs/ISSUES.md` (seeded issue
+  ledger with SIM-001 through SIM-008 and run log).
+
 ## 0.6.0 - 2026-12-30
 
 ### Added

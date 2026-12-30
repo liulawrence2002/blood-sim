@@ -37,8 +37,8 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
   current when you change them.
 - `examples/` is a separate workspace member with its own `package.blood`; examples depend on
   `sim` through the workspace `.Path` dependency. Do not import them from the library.
-- `docs/` holds architecture, comparison and roadmap notes. `CHANGELOG.md` gets an entry for
-  every released change.
+- `docs/` holds architecture, comparison, roadmap, loop protocol (`LOOP.md`) and the issue
+  ledger (`ISSUES.md`). `CHANGELOG.md` gets an entry for every released change.
 
 ## Adding a feature
 

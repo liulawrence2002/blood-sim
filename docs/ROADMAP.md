@@ -11,6 +11,9 @@
 | 0.5.0 | Organized repository: `src/` and `src/tests/`, `examples/` workspace member, `docs/`, CI workflow, contributor guides; no public API change |
 | 0.6.0 | `rk45_times` requested-time dense sampling, N-body gravity helpers (`Body`, `nbody_accel`, `nbody_step`, `nbody_energy`), `blood bench` suites, `examples.nbody` |
 
+The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
+[LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
+
 ## Next priorities
 
 1. **Promote or retire the stiff prototype.** Branch `feat/stiff-spike` holds `InnerProduct`,
