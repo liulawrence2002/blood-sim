@@ -30,14 +30,15 @@
 | 0.20.0 | User-supplied matrix-free Jacobian-vector hooks via `InnerProduct.jvp` plus public `finite_difference_jvp` helper, with exact call accounting tests |
 | 0.21.0 | Right-preconditioner hook `InnerProduct.precondition` wired through BiCGSTAB (identity built-ins, componentwise `Particle<S>` delegation) with custom preconditioner tests |
 | 0.22.0 | Automatic diagonal matrix-free preconditioner for built-in vector states via `InnerProduct.apply_preconditioner`, exact extra-`nfev` accounting and preconditioner tests |
+| 0.23.0 | Full shifted-system inverse preconditioner for built-in vector states via `Implicit.factor`/`solve`, with coupled-field and singular-fallback tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Adaptive/full matrix-free preconditioners, ROS23 dense output/events,
-   and higher-order stiff methods (Radau/Rodas) later.
+1. **Stiff follow-ups.** Adaptive matrix-free preconditioners for larger/custom states, ROS23
+   dense output/events, and higher-order stiff methods (Radau/Rodas) later.
 
 ## Non-goals for now
 

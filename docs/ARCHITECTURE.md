@@ -223,9 +223,10 @@ solves the shifted system `W = I - a J` (one factor reused by all three ROS23 st
 for `f64`, `f32`, `DVec2`, `DVec3`, `Vec2`, `Vec3`, with FD Jacobian columns using `sqrt(f64 eps)`
 or `sqrt(f32 eps)` per precision). `ros23`/`ros23_step` use the direct factor;
 `ros23_jf`/`ros23_jf_step` use right-preconditioned BiCGSTAB with the trait's `jvp` hook for
-any `InnerProduct` state (built-ins call `finite_difference_jvp`; built-in vectors use an
-automatic diagonal `apply_preconditioner` from FD Jacobian columns, scalars use identity, and
-custom states can supply analytic products and approximate inverses), taking the inner residual
+any `InnerProduct` state (built-ins call `finite_difference_jvp`; built-in vectors use the full
+shifted-system inverse as `apply_preconditioner` via `Implicit.factor`/`solve`, scalars use
+identity, and custom states can supply analytic products and approximate inverses), taking the
+inner residual
 tolerance and FD relative step from the trait (`1e-10`/`sqrt(f64 eps)` defaults, single-precision
 overrides for `f32`/`Vec2`/`Vec3`, delegated by `Particle<S>`). Both advance with the L-stable second-order formula and estimate error by
 `(dt/6)(k1 - 2k2 + k3)` through `Space.scaled_error`. `Options.pi` selects the PI or I-only
@@ -235,7 +236,7 @@ field evaluations = 4 calls for `f64`/`f32`; `DVec2`/`Vec2` 5, `DVec3`/`Vec3` 6;
 counts each BiCGSTAB JVP). A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
 stage/error with a valid factor stops immediately (`NonFinite`). `docs/STIFF.md` records method
-notes, measured tables and limits (no dense output/events yet; built-in preconditioners future work).
+notes, measured tables and limits (no dense output/events yet; adaptive preconditioners future work).
 
 ## Benchmarks
 

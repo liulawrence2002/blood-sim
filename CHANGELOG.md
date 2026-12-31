@@ -3,6 +3,16 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.23.0 - 2026-12-31
+
+### Added
+
+- Built-in vector preconditioner (`InnerProduct.apply_preconditioner` for `DVec2`, `DVec3`,
+  `Vec2`, `Vec3`) upgraded from diagonal scaling to the full shifted-system inverse via
+  `Implicit.factor`/`solve`; extra finite-difference column evaluations remain counted in
+  `report.nfev`, and singular factors fall back to identity. Expanded stiff test coverage (179
+  total) with coupled non-diagonal `DVec2` factors and singular fallback.
+
 ## 0.22.0 - 2026-12-31
 
 ### Added

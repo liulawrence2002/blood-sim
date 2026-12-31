@@ -43,8 +43,8 @@ pub trait InnerProduct {
     /// Apply the right preconditioner to `r` for the shifted system `(I - a J)` at `(t, y)`,
     /// returning `(M^-1 r, calls)` where `calls` counts any extra evaluations of `f`. The
     /// default calls `precondition(r)` with zero extra calls. Built-in vector states override
-    /// this with an automatic diagonal preconditioner from finite-difference Jacobian columns;
-    /// custom states can override either this method or `precondition`.
+    /// this with the full shifted-system inverse from `Implicit.factor`/`solve` (finite-
+    /// difference Jacobian columns); custom states can override either method.
     fn apply_preconditioner(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, dt: f64, a: f64, r: Self) -> (Self, u64) {
         (Self.precondition(r), 0u64)
     }
@@ -75,15 +75,11 @@ impl InnerProduct for math.DVec2 {
     }
     fn precondition(r: math.DVec2) -> math.DVec2 { r }
     fn apply_preconditioner(f: (f64, math.DVec2) -> math.DVec2, t: f64, y: math.DVec2, f0: math.DVec2, dt: f64, a: f64, r: math.DVec2) -> (math.DVec2, u64) {
-        let (j0, c0) = InnerProduct.jvp<math.DVec2>(f, t, y, f0, dt, math.DVec2.new(1.0, 0.0))
-        let (j1, c1) = InnerProduct.jvp<math.DVec2>(f, t, y, f0, dt, math.DVec2.new(0.0, 1.0))
-        let calls = c0 + c1
-        let d0 = 1.0 - a * j0.x
-        let d1 = 1.0 - a * j1.y
-        if d0 == 0.0 || d1 == 0.0 || !finite(d0) || !finite(d1) || !finite(1.0 / d0) || !finite(1.0 / d1) {
-            return (r, calls)
+        let (fm, calls): (Option<(math.DVec2, math.DVec2)>, u64) = Implicit.factor(f, t, y, f0, a)
+        match fm {
+            .Some(m) => (Implicit.solve(m, r), calls),
+            .None => (r, calls),
         }
-        (math.DVec2.new(r.x / d0, r.y / d1), calls)
     }
 }
 
@@ -94,18 +90,11 @@ impl InnerProduct for math.DVec3 {
     }
     fn precondition(r: math.DVec3) -> math.DVec3 { r }
     fn apply_preconditioner(f: (f64, math.DVec3) -> math.DVec3, t: f64, y: math.DVec3, f0: math.DVec3, dt: f64, a: f64, r: math.DVec3) -> (math.DVec3, u64) {
-        let (j0, c0) = InnerProduct.jvp<math.DVec3>(f, t, y, f0, dt, math.DVec3.new(1.0, 0.0, 0.0))
-        let (j1, c1) = InnerProduct.jvp<math.DVec3>(f, t, y, f0, dt, math.DVec3.new(0.0, 1.0, 0.0))
-        let (j2, c2) = InnerProduct.jvp<math.DVec3>(f, t, y, f0, dt, math.DVec3.new(0.0, 0.0, 1.0))
-        let calls = c0 + c1 + c2
-        let d0 = 1.0 - a * j0.x
-        let d1 = 1.0 - a * j1.y
-        let d2 = 1.0 - a * j2.z
-        if d0 == 0.0 || d1 == 0.0 || d2 == 0.0 || !finite(d0) || !finite(d1) || !finite(d2) ||
-           !finite(1.0 / d0) || !finite(1.0 / d1) || !finite(1.0 / d2) {
-            return (r, calls)
+        let (fm, calls): (Option<(math.DVec3, math.DVec3, math.DVec3)>, u64) = Implicit.factor(f, t, y, f0, a)
+        match fm {
+            .Some(m) => (Implicit.solve(m, r), calls),
+            .None => (r, calls),
         }
-        (math.DVec3.new(r.x / d0, r.y / d1, r.z / d2), calls)
     }
 }
 
@@ -120,17 +109,11 @@ impl InnerProduct for math.Vec2 {
     }
     fn precondition(r: math.Vec2) -> math.Vec2 { r }
     fn apply_preconditioner(f: (f64, math.Vec2) -> math.Vec2, t: f64, y: math.Vec2, f0: math.Vec2, dt: f64, a: f64, r: math.Vec2) -> (math.Vec2, u64) {
-        let (j0, c0) = InnerProduct.jvp<math.Vec2>(f, t, y, f0, dt, math.Vec2.new(1.0, 0.0))
-        let (j1, c1) = InnerProduct.jvp<math.Vec2>(f, t, y, f0, dt, math.Vec2.new(0.0, 1.0))
-        let calls = c0 + c1
-        let d0 = 1.0 - a * j0.x.to_f64()
-        let d1 = 1.0 - a * j1.y.to_f64()
-        let sx = (1.0 / d0).to_f32()
-        let sy = (1.0 / d1).to_f32()
-        if d0 == 0.0 || d1 == 0.0 || !finite(d0) || !finite(d1) || !finite(sx.to_f64()) || !finite(sy.to_f64()) {
-            return (r, calls)
+        let (fm, calls): (Option<(math.Vec2, math.Vec2)>, u64) = Implicit.factor(f, t, y, f0, a)
+        match fm {
+            .Some(m) => (Implicit.solve(m, r), calls),
+            .None => (r, calls),
         }
-        (math.Vec2.new(r.x * sx, r.y * sy), calls)
     }
 }
 
@@ -145,21 +128,11 @@ impl InnerProduct for math.Vec3 {
     }
     fn precondition(r: math.Vec3) -> math.Vec3 { r }
     fn apply_preconditioner(f: (f64, math.Vec3) -> math.Vec3, t: f64, y: math.Vec3, f0: math.Vec3, dt: f64, a: f64, r: math.Vec3) -> (math.Vec3, u64) {
-        let (j0, c0) = InnerProduct.jvp<math.Vec3>(f, t, y, f0, dt, math.Vec3.new(1.0, 0.0, 0.0))
-        let (j1, c1) = InnerProduct.jvp<math.Vec3>(f, t, y, f0, dt, math.Vec3.new(0.0, 1.0, 0.0))
-        let (j2, c2) = InnerProduct.jvp<math.Vec3>(f, t, y, f0, dt, math.Vec3.new(0.0, 0.0, 1.0))
-        let calls = c0 + c1 + c2
-        let d0 = 1.0 - a * j0.x.to_f64()
-        let d1 = 1.0 - a * j1.y.to_f64()
-        let d2 = 1.0 - a * j2.z.to_f64()
-        let sx = (1.0 / d0).to_f32()
-        let sy = (1.0 / d1).to_f32()
-        let sz = (1.0 / d2).to_f32()
-        if d0 == 0.0 || d1 == 0.0 || d2 == 0.0 || !finite(d0) || !finite(d1) || !finite(d2) ||
-           !finite(sx.to_f64()) || !finite(sy.to_f64()) || !finite(sz.to_f64()) {
-            return (r, calls)
+        let (fm, calls): (Option<(math.Vec3, math.Vec3, math.Vec3)>, u64) = Implicit.factor(f, t, y, f0, a)
+        match fm {
+            .Some(m) => (Implicit.solve(m, r), calls),
+            .None => (r, calls),
         }
-        (math.Vec3.new(r.x * sx, r.y * sy, r.z * sz), calls)
     }
 }
 
@@ -880,8 +853,8 @@ pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(
 /// come from `S.krylov_tolerance()` and `S.fd_relative()`; built-ins use `1e-10` and
 /// `sqrt(f64 eps)` for double precision, and `1e-5` and `sqrt(f32 eps)` for `f32`, `Vec2` and
 /// `Vec3`. Custom states can override `jvp` with an analytic product and `precondition` or
-/// `apply_preconditioner` with a right preconditioner; built-in vector states use an automatic
-/// diagonal preconditioner from finite-difference Jacobian columns while scalars use identity.
+/// `apply_preconditioner` with a right preconditioner; built-in vector states use the full
+/// shifted-system inverse from finite-difference Jacobian columns while scalars use identity.
 pub fn ros23_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
     requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
 {

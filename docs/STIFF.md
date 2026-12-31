@@ -31,9 +31,9 @@ the number of field calls made so `nfev` stays exact) or call the helper directl
 `precondition` is the simple right preconditioner `M^-1 r` hook; `apply_preconditioner` is the
 system-aware variant with the extra `f` calls it makes. The default `apply_preconditioner` calls
 `precondition` with zero extra calls. Built-in vector states (`DVec2`, `DVec3`, `Vec2`, `Vec3`)
-override it with an automatic diagonal preconditioner from finite-difference Jacobian columns
-(extra `f` calls included in `nfev`); scalar built-ins use identity and `Particle<S>` delegates
-`precondition` componentwise.
+override it with the full shifted-system inverse from `Implicit.factor`/`solve` (finite-difference
+Jacobian columns; extra `f` calls included in `nfev`); scalar built-ins use identity and
+`Particle<S>` delegates `precondition` componentwise.
 
 ```blood
 pub trait Implicit<M> {
@@ -119,8 +119,9 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 - Matrix-free BiCGSTAB uses `InnerProduct.krylov_tolerance()` and `InnerProduct.fd_relative()`;
   built-ins choose double- or single-precision values, and custom states can override both.
   Right preconditioning is available through `InnerProduct.precondition`/`apply_preconditioner`:
-  built-in vector states use an automatic diagonal preconditioner, scalars use identity, and
-  custom states can override either hook. Adaptive or fuller preconditioners remain future work.
+  built-in vector states use the full shifted-system inverse preconditioner, scalars use
+  identity, and custom states can override either hook. Adaptive preconditioners for larger or
+  custom states remain future work.
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
