@@ -23,14 +23,15 @@
 | 0.14.0 | Direct ROS23 `Implicit<M>` impls for `f32`, `math.Vec2` and `math.Vec3` with f32-scaled finite differences, exact `nfev`, singular-factor handling and zero-allocation tests |
 | 0.15.0 | Backward `rk853_event` runs with time-based `Direction`, `t0` suppression, endpoint/interior dense-stage accounting and `rk853`/non-finite parity |
 | 0.16.0 | `rk853_segments`: per-step degree-7 `Dense853<S>` callbacks for buffering/plotting, contiguous forward/backward segments, +3 dense-stage `nfev` per accepted segment, zero-allocation |
+| 0.17.0 | First-class multi-event hybrid drivers `rk45_hybrid2`/`rk45_hybrid3` with independent per-event directions and root-at-start probes, callback/report event indices, reset/continue/stop dispatch and zero-allocation tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **First-class multi-event hybrid API.** Replace the documented product-event pattern with a
-   bounded multi-event driver that keeps an independent direction and probe state per event.
+1. **DOP853 multi-event hybrid overloads.** Mirror `rk45_hybrid2`/`rk45_hybrid3` on `Dense853`
+   with lazy dense-stage accounting and independent per-event directions/probes.
 2. **Stiff follow-ups.** Precision-aware inner tolerance and preconditioning, user-supplied
    Jacobian/JVP, ROS23 dense output/events, and higher-order stiff methods (Radau/Rodas) later.
 

@@ -3,6 +3,21 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.17.0 - 2026-12-31
+
+### Added
+
+- `rk45_hybrid2` and `rk45_hybrid3`: bounded first-class multi-event DOPRI5 hybrid drivers with
+  two or three named event functions. Each event keeps its own `Direction` and root-at-start
+  probe state; `on_event` receives `(index, EventHit<S>)` and at most one crossing fires per
+  accepted step, earliest in integration order with lower index winning ties.
+- `HybridReport.last_event: Option<u64>` records the zero-based index of the most recent fired
+  event (`None` before any event, `Some(0)` for single-event drivers). On `Stop`, `g` is the
+  fired hit's value; on a full multi-event run it is event A's value at the final state.
+- 5 new tests in `src/tests/hybrid_robustness_tests.blood` (169 total) covering independent
+  directions/indices, independent root-at-start probes, three-event Reset/Continue/Stop dispatch,
+  single-event parity with `rk45_hybrid`, and zero-allocation multi-event runs.
+
 ## 0.16.0 - 2026-12-30
 
 ### Added

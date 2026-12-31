@@ -91,6 +91,7 @@ pub fn rk853_hybrid<S: Space + Copy>(
             steps: 0,
             rejected: 0,
             events: 0,
+            last_event: Option.None,
             dt_next: 0.0,
             stopped: false,
             exhausted: false,
@@ -114,26 +115,27 @@ pub fn rk853_hybrid<S: Space + Copy>(
         k1: S = k0,
         g_prev: f64 = g0,
         events: u64 = 0,
+        last_event: Option<u64> = Option.None,
         err_prev: f64 = 0.0,
         nfev: u64 = initial_nfev,
     ) {
         let left = (t1 - t) * sgn
         if left <= 0.0 {
-            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
-            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
         let remaining = t1 - t
         let last = std.f64.abs(dt) >= left
         let h = if last { remaining } else { dt }
         if h == 0.0 || (!last && t + h == t) {
-            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
         }
         let core = dop853_core(f, t, y, h, k1, options, err_prev)
         let used = nfev + 12u64
         if !std.f64.is_finite(core.error) {
-            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, dt_next: core.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, last_event, dt_next: core.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
         }
         if core.error <= 1.0 {
             let next_dt = cap_step(core.dt_next, options, sgn)
@@ -159,7 +161,7 @@ pub fn rk853_hybrid<S: Space + Copy>(
             if hit is .Some(point) {
                 let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
                 if action is .Stop {
-                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
                 }
                 if action is .Reset(new_state) {
                     let remaining = t1 - point.t
@@ -168,19 +170,19 @@ pub fn rk853_hybrid<S: Space + Copy>(
                     let rd = if rd0 == 0.0 || point.t + rd0 == point.t { remaining } else { rd0 }
                     let k_new = f(point.t, new_state)
                     let g_new = event(point.t, new_state)
-                    continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1, 0.0, used + 1u64)
+                    continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1, Option.Some(0u64), 0.0, used + 1u64)
                 }
                 // Continue: finish the accepted step with its endpoint g as the next start.
                 if last {
-                    break HybridReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                    break HybridReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
                 }
-                continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, events + 1, core.error, used)
+                continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, events + 1, Option.Some(0u64), core.error, used)
             }
             if last {
-                break HybridReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                break HybridReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, last_event, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
             }
-            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, events, core.error, used)
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, events, last_event, core.error, used)
         }
-        continue(t, y, core.dt_next, steps, rejected + 1, k1, g_prev, events, 0.0, used)
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, g_prev, events, last_event, 0.0, used)
     }
 }

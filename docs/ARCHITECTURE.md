@@ -16,7 +16,7 @@ src/                   library modules, all in namespace sim
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
   events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
-  hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
+  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid Continue/Stop/Reset callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
@@ -45,7 +45,7 @@ does not change public paths. Tests live under `src/tests/` because the package 
 | `Report<S>` | Driver result: `state`, `t`, `steps`, `rejected`, signed `dt_next`, `exhausted`, `stop`, `nfev`. |
 | `StopReason` | `ReachedEnd`, `Event`, `MaxSteps`, `Stalled`, `NonFinite`. `exhausted` is true for the last three. |
 | `EventHit<S>` / `EventReport<S>` | Located crossing `{t, state, g}` and terminal event run result (adds `found`, `stop`, `nfev`). |
-| `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `stopped`). |
+| `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `last_event`, `stopped`). |
 | `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
 | `Body<S>` | `{mass, particle}` for `nbody_accel`, `nbody_step`, `nbody_energy`. |
 | `InnerProduct` / `Implicit<M>` | Stiff-solver traits: `dot(a, b)` for matrix-free Krylov solves; `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor. |
@@ -66,7 +66,7 @@ modules. Changing a signature means updating every caller.
 | `crossed(g0, g1, direction)` | Event sign-change test for `Any`, `Rising`, `Falling` in time order. |
 | `crossed_step(g_start, g_end, direction, forward)` | Integration-step crossing test: start excluded, end included, direction interpreted in increasing time. |
 | `locate_event(dense, event, t, dt, event_options)` | Bisection on `theta` over one dense step (forward or backward); terminal event helper. |
-| `EventOptions.probe` | Configurable root-at-start probe fraction in `(0, 1)` (default `1e-4`) used by `rk45_hybrid`. |
+| `EventOptions.probe` | Configurable root-at-start probe fraction in `(0, 1)` (default `1e-4`) used by `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` and `rk853_hybrid`. |
 
 `dop853.blood` has its own core (`dop853_core`, `dop853_dense`) but reuses `finite`, `first_step`,
 `cap_step`, `Options`, `Report`, `StopReason` and `Space.scaled_error`. `stiff.blood` reuses the
@@ -127,9 +127,14 @@ controller.
   side; arcs shorter than that probe fraction stop producing hits, and lowering `probe` catches
   shorter arcs. `rk45_hybrid` validates `probe` in its `requires`; terminal event drivers ignore
   it.
-- Multiple event functions share the single `event` slot through a documented product shape:
-  pass `g = g_a * g_b` with `Direction.Any` and dispatch in `on_event` from `|g_a|` vs `|g_b|`
-  at the hit. Direction applies to the product and tangential roots still need a sign change.
+- `rk45_hybrid2` and `rk45_hybrid3` evaluate two or three named event functions per accepted
+  step through `hybrid_candidate` (per-event `Direction`, per-event `g_prev`, independent probe
+  when that event starts on a root). `hybrid_pick2`/`hybrid_pick3` select the earliest qualifying
+  hit in integration order with ties to the lower index; `on_event` receives `(index, EventHit)`,
+  and `HybridReport.last_event` records the most recent fired index. `event_options.direction` is
+  ignored by the multi-event drivers. For more than three events or DOP853, the documented
+  product shape remains: `g = g_a * g_b` with `Direction.Any` and callback dispatch from the hit;
+  direction applies to the product and tangential roots still need a sign change.
 - Callbacks are inline closures or named functions; stored closures cannot capture in Blood and
   callbacks cannot fail or be stored by the driver.
 - **DOP853 events** (`locate_event853`, `rk853_event`): same `Direction`/`EventOptions`/
@@ -142,9 +147,9 @@ controller.
   on automatic first step); an interior crossing builds `dop853_dense` (3 extra evaluations) and
   includes them in `nfev` (`+3`). `locate_event853` accepts forward and backward dense steps
   with the same rule as `locate_event`.
-- **DOP853 hybrid** (`dop853_hybrid.blood`): `rk853_hybrid` reuses `EventAction`/`HybridReport`
-  and the same `Direction`/`EventOptions`/root-at-start-probe/backward/`Reset` contracts as
-  `rk45_hybrid` on `Dense853`. It mirrors the `rk853` loop (`dop853_core`, 12 calls per attempt,
+- **DOP853 hybrid** (`dop853_hybrid.blood`): `rk853_hybrid` (single event) reuses
+  `EventAction`/`HybridReport` and the same `Direction`/`EventOptions`/root-at-start-probe/
+  backward/`Reset` contracts as `rk45_hybrid` on `Dense853`. It mirrors the `rk853` loop (`dop853_core`, 12 calls per attempt,
   PI/I, Hairer first step, signed steps) and matches `rk853` when no crossing occurs. It builds
   `dop853_dense` lazily: three extra evaluations are added to `nfev` on each accepted step that
   needs the interpolant (a candidate crossing, or a root-at-start probe), never on rejected

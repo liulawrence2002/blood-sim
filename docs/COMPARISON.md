@@ -5,7 +5,7 @@
 output, root finding and diagnostics. It additionally owns a small symplectic particle layer and
 runs under Blood's `Space` trait with no allocation.
 
-## Feature matrix (sim v0.13.1; other libraries checked 2026-12-30)
+## Feature matrix (sim v0.17.0; other libraries checked 2026-12-30)
 
 Compared versions: SciPy 1.18.1 (`solve_ivp`), Rust `ode_solvers` 0.6.3, Boost.Odeint as shipped
 in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKODE).
@@ -19,7 +19,7 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 | Controller | PI (default) or I, Hairer-style initial step, `dt0` override | I-controller + initial-step heuristic | PI (`beta` default 0.04), auto `h` | controlled RK steppers | adaptive controllers | pluggable `SUNAdaptController` |
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dopri853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
-| Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 and DOP853 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
+| Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 and DOP853, with up to three independent named events on DOPRI5 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
 | Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`, `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
 | Backward time | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid`) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
@@ -54,9 +54,11 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 - **DifferentialEquations.jl 8.1.2**: the largest solver suite (`Tsit5`, `Vern7`/`9`, `DOP853`,
   `Rodas5P`, `KenCarp4`, `Radau`, `BDF`, ...), with `ContinuousCallback` /
   `VectorContinuousCallback`, `DiscreteCallback`, `terminate!`, and `saveat`/`dense`/`tstops`.
-  `sim.rk45_hybrid` and `sim.rk853_hybrid` cover single-event state resets
-  (`Continue`/`Stop`/`Reset`) with a configurable root-at-start probe; multiple event functions
-  use a documented product-event callback shape rather than a first-class vector callback API.
+  `sim.rk45_hybrid`, `sim.rk45_hybrid2`, `sim.rk45_hybrid3` and `sim.rk853_hybrid` cover state
+  resets (`Continue`/`Stop`/`Reset`) with a configurable root-at-start probe. DOPRI5 supports up
+  to three named events with independent directions and reports the fired event index; DOP853
+  multi-event and larger counts use the documented product-event callback shape. A vector
+  callback API is not shipped.
 - **SUNDIALS 7.9.0 CVODE/ARKODE**: the stiff reference. CVODE uses variable-order BDF/Adams with
   Newton iterations and preconditioned Krylov or direct linear solvers, plus `CVodeRootInit` for
   rootfinding and `CVodeGetDky` for dense output; ARKODE adds explicit/implicit-EXplicit
