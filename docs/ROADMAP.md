@@ -19,6 +19,7 @@
 | 0.12.0 | Hybrid robustness: configurable `EventOptions.probe` for root-at-start arcs and documented two-event product callback shape |
 | 0.13.0 | DOP853 hybrid callbacks: `rk853_hybrid` Continue/Stop/Reset on `Dense853` with lazy dense-stage accounting, backward runs and configurable probe |
 | 0.13.1 | Benchmark baseline recorded in `docs/benchmarks/` with environment details and optional compare workflow in `docs/BENCHMARKS.md` (not a CI gate) |
+| 0.13.2 | `docs/COMPARISON.md` audited against SciPy 1.18.1, `ode_solvers` 0.6.3, Boost 1.93.0 / Odeint, DifferentialEquations.jl 8.1.2 and SUNDIALS 7.9.0; feature matrix updated to `sim` v0.13.1 and all source links checked |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.

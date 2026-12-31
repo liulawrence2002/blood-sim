@@ -3,6 +3,18 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.13.2 - 2026-12-30
+
+### Docs and benchmarks
+
+- Audited `docs/COMPARISON.md` against current library versions: SciPy 1.18.1, Rust
+  `ode_solvers` 0.6.3, Boost 1.93.0 / Odeint, DifferentialEquations.jl 8.1.2 and SUNDIALS 7.9.0.
+- Updated the feature matrix heading to `sim` v0.13.1, refreshed solver/controller/callback
+  claims (including `ContinuousOutputModel`, PI defaults, SUNDIALS controllers and static-state
+  allocation caveats), aligned measured notes with `docs/STIFF.md` and `docs/BENCHMARKS.md`, and
+  replaced the blocked publisher DOI link with the accessible HAL copy while confirming every
+  source link returns HTTP 200.
+
 ## 0.13.1 - 2026-12-30
 
 ### Docs and benchmarks
