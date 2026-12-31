@@ -3,6 +3,17 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.18.0 - 2026-12-31
+
+### Added
+
+- Precision-aware matrix-free ROS23: `InnerProduct` gains default method `krylov_tolerance()`
+  (`1e-10`) and `fd_relative()` (`sqrt(f64 eps)`), overridden for `f32`, `math.Vec2` and
+  `math.Vec3` (`1e-5` and `sqrt(f32 eps)`) and delegated by `Particle<S>`. BiCGSTAB and the
+  matrix-free FD Jacobian-vector products use these hints, improving single-precision accuracy.
+- 2 new tests in `src/tests/stiff_tests.blood` (171 total) covering trait defaults/overrides and
+  single-precision `ros23_jf` accuracy on scalar and vector states.
+
 ## 0.17.1 - 2026-12-31
 
 ### Docs and benchmarks

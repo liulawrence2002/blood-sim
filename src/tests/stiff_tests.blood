@@ -147,6 +147,24 @@ test "stiff_inner_product matches norms and is bilinear" {
     assert near(sim.InnerProduct.dot(p, p), 19.25, 1.0e-14)
 }
 
+test "stiff_inner_product exposes precision-aware Krylov settings" {
+    assert near(sim.InnerProduct.krylov_tolerance<f64>(), 1.0e-10, 1.0e-18)
+    assert near(sim.InnerProduct.krylov_tolerance<f32>(), 1.0e-5, 1.0e-12)
+    assert near(sim.InnerProduct.krylov_tolerance<math.DVec2>(), 1.0e-10, 1.0e-18)
+    assert near(sim.InnerProduct.krylov_tolerance<math.Vec2>(), 1.0e-5, 1.0e-12)
+    assert near(sim.InnerProduct.krylov_tolerance<math.Vec3>(), 1.0e-5, 1.0e-12)
+    assert near(sim.InnerProduct.krylov_tolerance<sim.Particle<math.DVec2>>(), 1.0e-10, 1.0e-18)
+    assert near(sim.InnerProduct.krylov_tolerance<sim.Particle<math.Vec2>>(), 1.0e-5, 1.0e-12)
+
+    let fd64 = 1.4901161193847656e-08
+    let fd32 = 0.00034526698300124393
+    assert near(sim.InnerProduct.fd_relative<f64>(), fd64, 1.0e-20)
+    assert near(sim.InnerProduct.fd_relative<f32>(), fd32, 1.0e-15)
+    assert near(sim.InnerProduct.fd_relative<math.DVec3>(), fd64, 1.0e-20)
+    assert near(sim.InnerProduct.fd_relative<math.Vec3>(), fd32, 1.0e-15)
+    assert near(sim.InnerProduct.fd_relative<sim.Particle<math.Vec3>>(), fd32, 1.0e-15)
+}
+
 test "stiff_implicit factors and solves shifted systems" {
     // f64: f(t, y) = -2 y, a = 0.1 -> (1 - a J)^{-1} b = b / 1.2.
     let (fm1, fcount1) = sim.Implicit.factor(stiff_decay_1000, 0.0, 1.0, -1000.0, 0.001)
@@ -706,4 +724,21 @@ priv fn stiff_single_precision_once() -> f64 {
 test "stiff single-precision direct paths allocate nothing" {
     let v = stiff_single_precision_once()
     assert v != 0.0 && std.f64.is_finite(v)
+}
+
+priv fn stiff_decay_f32(t: f64, y: f32) -> f32 { -10.0f32 * y }
+
+test "stiff_ros23_jf single-precision uses precision-aware FD and tolerance" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-6, max_steps: 500u64, ..sim.Options.default() }
+    let decay = sim.ros23_jf(stiff_decay_f32, 0.0, 1.0f32, 1.0, opts)
+    assert !decay.exhausted && decay.t == 1.0
+    assert decay.steps < 100u64 && decay.rejected < 10u64
+    let exact = std.f32.exp(-10.0f32).to_f64()
+    assert std.f64.abs(decay.state.to_f64() - exact) < 5.0e-6
+
+    let rot = sim.ros23_jf(stiff_rot_vec2, 0.0, math.Vec2.new(1.0, 0.0), 1.0, opts)
+    assert !rot.exhausted && rot.t == 1.0
+    assert rot.steps < 50u64 && rot.rejected < 10u64
+    assert near(rot.state.x.to_f64(), std.f64.cos(1.0), 2.0e-3)
+    assert near(rot.state.y.to_f64(), -std.f64.sin(1.0), 2.0e-3)
 }

@@ -10,10 +10,16 @@ automatic Hairer first step and the PI/I controller with the explicit drivers.
 ```blood
 pub trait InnerProduct {
     fn dot(a: Self, b: Self) -> f64
+    fn krylov_tolerance() -> f64 { 1.0e-10 }
+    fn fd_relative() -> f64 { 1.4901161193847656e-08 }
 }
 ```
 Implemented for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` and
-`Particle<S>` where `S: InnerProduct + Space + Copy`.
+`Particle<S>` where `S: InnerProduct + Space + Copy`. `krylov_tolerance()` is the relative
+inner BiCGSTAB residual tolerance (default `1e-10`; overridden to `1e-5` for `f32`, `Vec2`,
+`Vec3`) and `fd_relative()` is the matrix-free finite-difference perturbation (default
+`sqrt(f64 eps)`; overridden to `sqrt(f32 eps)` for single precision). `Particle<S>` delegates
+both hints to `S`; custom single-precision states can override them.
 
 ```blood
 pub trait Implicit<M> {
@@ -96,9 +102,9 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 
 - `Implicit<M>` covers `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2` and `math.Vec3`;
   custom states and `Particle<S>` use the matrix-free path.
-- The BiCGSTAB relative tolerance is a fixed `1e-10` tuned for `f64` states; single-precision
-  matrix-free states can hit a roundoff floor (the direct `ros23` path is available for
-  `f32`/`Vec2`/`Vec3`). A precision-aware inner tolerance and preconditioning are future work.
+- Matrix-free BiCGSTAB uses `InnerProduct.krylov_tolerance()` and `InnerProduct.fd_relative()`;
+  built-ins choose double- or single-precision values, and custom states can override both.
+  Preconditioning remains future work.
 - Jacobians are forward differences; a user-supplied Jacobian/product would save evaluations.
 - No dense output, events, observers or requested-time sampling for ROS23 yet.
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
