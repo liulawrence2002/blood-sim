@@ -44,10 +44,6 @@ pub struct HybridReport<S> {
     pub nfev: u64
 }
 
-// Time fraction at which a step that starts on an event root is sampled to learn which
-// side of the root the state moves to. The root at the start itself is never reported.
-priv const HYBRID_PROBE: f64 = 1.0e-4
-
 // Locate a qualifying root in the dense step between `theta_lo` (with value `g_lo`) and 1.
 priv fn hybrid_locate<S: Space + Copy>(
     dense: Dense<S>,
@@ -121,9 +117,17 @@ priv fn hybrid_locate<S: Space + Copy>(
 /// - `Reset(new_state)` replaces the state at the crossing time, re-evaluates the derivative
 ///   `f(t_event, new_state)` for FSAL, and continues with the previous suggested step capped
 ///   by the remaining interval. A reset that lands on a root does not re-fire that root
-///   immediately: the next accepted step probes just past the reset state to see which side
+///   immediately: the next accepted step probes just past the reset state at
+///   `theta = event_options.probe` (default `1e-4`, configurable in `(0, 1)`) to see which side
 ///   of the root the new state moves to before testing for the next crossing. Repeated
-///   impacts (for example a bouncing ball) therefore continue to fire.
+///   impacts (for example a bouncing ball) therefore continue to fire; lower `probe` to catch
+///   arcs shorter than the default fraction. `Continue` on a step that ends on an exact root
+///   uses the same probe on the next step.
+///
+/// Multiple event functions can share one driver by combining them into a single scalar event
+/// (for example `g = g_a * g_b`, with `Direction.Any`) and dispatching inside `on_event` from
+/// the hit state; this is a documented shape rather than a first-class multi-event API, so
+/// tangential roots and per-event direction filters need care.
 ///
 /// A callback is an inline closure or named function; it is never stored and cannot fail.
 /// If a reset cannot advance time, or the step otherwise stalls, the run returns
@@ -132,8 +136,8 @@ priv fn hybrid_locate<S: Space + Copy>(
 ///
 /// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
 /// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`, `max_steps > 0`, finite positive
-/// `event_options.tol` and positive `event_options.max_iter` (violations trap
-/// `requires_violation`).
+/// `event_options.tol`, finite `event_options.probe` in `(0, 1)` and positive
+/// `event_options.max_iter` (violations trap `requires_violation`).
 pub fn rk45_hybrid<S: Space + Copy>(
     f: (f64, S) -> S,
     event: (f64, S) -> f64,
@@ -144,7 +148,7 @@ pub fn rk45_hybrid<S: Space + Copy>(
     event_options: EventOptions,
     on_event: (EventHit<S>) -> EventAction<S>,
 ) -> HybridReport<S>
-    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && finite(event_options.probe) && event_options.probe > 0.0 && event_options.probe < 1.0 && event_options.max_iter > 0u32
 {
     let span = t1 - t0
     if span == 0.0 {
@@ -205,9 +209,10 @@ pub fn rk45_hybrid<S: Space + Copy>(
             let t_end = if last { t1 } else { t + h }
             let g_end = event(t_end, attempt.state)
             let hit: Option<EventHit<S>> = if g_prev == 0.0 {
-                let gp = event(t + HYBRID_PROBE * h, attempt.dense.eval(HYBRID_PROBE))
+                let probe = event_options.probe
+                let gp = event(t + probe * h, attempt.dense.eval(probe))
                 if crossed_step(gp, g_end, event_options.direction, forward) {
-                    hybrid_locate(attempt.dense, event, t, h, HYBRID_PROBE, gp, event_options)
+                    hybrid_locate(attempt.dense, event, t, h, probe, gp, event_options)
                 } else {
                     .None
                 }

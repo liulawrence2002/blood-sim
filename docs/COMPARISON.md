@@ -45,9 +45,9 @@ runs under Blood's `Space` trait with no allocation.
   offer a `times` sampler or buffered output.
 - **DifferentialEquations.jl**: the largest solver suite (`Tsit5`, `Vern7`/`9`, `DOP853`,
   `Rodas5P`, `KenCarp4`, ...), with `ContinuousCallback` / `VectorContinuousCallback`,
-  `terminate!`, and `saveat`/`dense`. `sim.rk45_hybrid` covers the single-event, state-reset
-  shape of these callbacks; multiple event functions and user-supplied linear solvers are out of
-  scope for now.
+  `terminate!`, and `saveat`/`dense`. `sim.rk45_hybrid` covers single-event state resets
+  (`Continue`/`Stop`/`Reset`) with a configurable root-at-start probe; multiple event functions
+  use a documented product-event callback shape rather than a first-class vector callback API.
 - **SUNDIALS CVODE/ARKODE**: the stiff reference. CVODE uses variable-order BDF/Adams with
   Newton iterations and preconditioned Krylov or direct linear solvers; ARKODE adds
   explicit/implicit-EXplicit Runge-Kutta, `SPRKStep` for symplectic systems, rootfinding and

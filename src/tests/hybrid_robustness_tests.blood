@@ -1,0 +1,84 @@
+/// Hermetic tests for hybrid robustness: configurable root-at-start probe and a documented
+/// multi-event callback shape.
+namespace sim.tests
+
+priv fn hybrid_short_root_event(t: f64, y: f64) -> f64 { t * (t - 1.0e-5) }
+
+priv fn hybrid_two_event(t: f64, y: f64) -> f64 { (t - 0.5) * (t - 0.7) }
+
+priv fn hybrid_probe_stop(hit: sim.EventHit<f64>) -> sim.EventAction<f64> {
+    sim.EventAction.Stop
+}
+
+test "hybrid configurable probe catches a root shorter than the default probe" {
+    let options: sim.Options = sim.Options { dt0: 1.0, max_steps: 1u64, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+
+    // The next root is at t = 1e-5. The default probe (1e-4 of the step) overshoots it.
+    let missed = sim.rk45_hybrid(zero_field, hybrid_short_root_event, 0.0, 0.0, 1.0, options, rising) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert !missed.stopped && missed.events == 0u64
+    assert missed.t == 1.0 && missed.stop == sim.StopReason.ReachedEnd
+
+    let small_probe: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, probe: 1.0e-6, ..sim.EventOptions.default() }
+    let caught = sim.rk45_hybrid(zero_field, hybrid_short_root_event, 0.0, 0.0, 1.0, options, small_probe) { hit =>
+        assert near(hit.t, 1.0e-5, 1.0e-9)
+        sim.EventAction.Stop
+    }
+    assert caught.stopped && caught.events == 1u64
+    assert caught.stop == sim.StopReason.Event
+    assert near(caught.t, 1.0e-5, 1.0e-9)
+}
+
+test "hybrid two-event product callback dispatches Reset then Stop" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let hits: Vec<f64> = []
+    let report = sim.rk45_hybrid(zero_field, hybrid_two_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default()) { hit =>
+        hits.push(hit.t)
+        let ga = hit.t - 0.5
+        let gb = hit.t - 0.7
+        if std.f64.abs(ga) <= std.f64.abs(gb) {
+            sim.EventAction.Reset(42.0)
+        } else {
+            sim.EventAction.Stop
+        }
+    }
+    assert report.events == 2u64 && hits.len() == 2u64
+    assert near(hits[0], 0.5, 1.0e-9)
+    assert near(hits[1], 0.7, 1.0e-9)
+    assert report.stopped && report.stop == sim.StopReason.Event
+    assert near(report.t, 0.7, 1.0e-9)
+    assert report.state == 42.0
+}
+
+test "hybrid two-event product can Continue then Stop" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let hits: Vec<f64> = []
+    let report = sim.rk45_hybrid(zero_field, hybrid_two_event, 0.0, 1.0, 1.0, options, sim.EventOptions.default()) { hit =>
+        hits.push(hit.t)
+        let ga = hit.t - 0.5
+        let gb = hit.t - 0.7
+        if std.f64.abs(ga) <= std.f64.abs(gb) {
+            sim.EventAction.Continue
+        } else {
+            sim.EventAction.Stop
+        }
+    }
+    assert report.events == 2u64 && hits.len() == 2u64
+    assert near(hits[0], 0.5, 1.0e-9)
+    assert near(hits[1], 0.7, 1.0e-9)
+    assert report.stopped && report.stop == sim.StopReason.Event
+    assert report.state == 1.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn hybrid_probe_run_once() -> f64 {
+    let options: sim.Options = sim.Options { dt0: 1.0, max_steps: 1u64, ..sim.Options.default() }
+    let probe: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, probe: 1.0e-6, ..sim.EventOptions.default() }
+    sim.rk45_hybrid(zero_field, hybrid_short_root_event, 0.0, 0.0, 1.0, options, probe, hybrid_probe_stop).t
+}
+
+test "hybrid configurable probe path allocates nothing" {
+    assert hybrid_probe_run_once() > 0.0
+}

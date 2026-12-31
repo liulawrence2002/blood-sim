@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.12.0 - 2026-12-30
+
+### Added
+
+- `EventOptions.probe` (default `1e-4`, validated in `(0, 1)` by `rk45_hybrid`): configurable
+  root-at-start probe fraction so arcs shorter than the default probe can still fire; terminal
+  event drivers ignore the field.
+- Documented multi-event callback shape: combine event functions as
+  `event(t, y) = g_a(t, y) * g_b(t, y)` with `Direction.Any` and dispatch inside `on_event` from
+  the hit state.
+- 4 new tests in `src/tests/hybrid_robustness_tests.blood` (142 total) covering configured
+  small-probe detection of a root shorter than the default probe, Reset/Stop and Continue/Stop
+  two-event dispatch, and zero-allocation for the probe path.
+
 ## 0.11.0 - 2026-12-30
 
 ### Added

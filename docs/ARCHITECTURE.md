@@ -62,9 +62,10 @@ modules. Changing a signature means updating every caller.
 | `first_step(f, t0, y0, t1, k0, options) -> FirstStep` | Hairer-style automatic first step; returns signed `dt` and `probes` (0 or 1 extra `f` call). Explicit `dt0 > 0` skips probing. Falls back to a whole-interval step when the estimate cannot advance `t0`. |
 | `cap_step(next, options, sgn)` | Caps a signed step suggestion by `dt_max` while preserving direction. |
 | `rk45_attempt(f, t, y, dt, k1, options, err_prev) -> Step<S>` | One DOPRI5 attempt with FSAL; owns the finite `dt_next` cap; always calls `f` 6 times after `k1`. |
-| `crossed(g0, g1, direction)` | Event sign-change test for `Any`, `Rising`, `Falling`. |
-| `locate_event(dense, event, t, dt, event_options)` | Bisection on `theta` over one dense step; foreground terminal event helper. |
-| `HYBRID_PROBE` | `1e-4` step fraction used by `rk45_hybrid` to learn the outgoing side when a step starts on a root. |
+| `crossed(g0, g1, direction)` | Event sign-change test for `Any`, `Rising`, `Falling` in time order. |
+| `crossed_step(g_start, g_end, direction, forward)` | Integration-step crossing test: start excluded, end included, direction interpreted in increasing time. |
+| `locate_event(dense, event, t, dt, event_options)` | Bisection on `theta` over one dense step (forward or backward); terminal event helper. |
+| `EventOptions.probe` | Configurable root-at-start probe fraction in `(0, 1)` (default `1e-4`) used by `rk45_hybrid`. |
 
 `dop853.blood` has its own core (`dop853_core`, `dop853_dense`) but reuses `finite`, `first_step`,
 `cap_step`, `Options`, `Report`, `StopReason` and `Space.scaled_error`. `stiff.blood` reuses the
@@ -118,8 +119,13 @@ controller.
   re-tested. `Stop` returns the dense event state with `stop = Event`. `Reset(new_state)` sets the
   state at the event time, recomputes `k1 = f(t_event, new_state)` for FSAL and caps the next step
   by the remaining interval. If the start of a step is a root, the driver probes at `theta =
-  1e-4` to decide the crossing side; arcs shorter than that probe stop producing hits (a Zeno
-  guard, documented in README).
+  event_options.probe` (default `1e-4`, required to be finite in `(0, 1)`) to decide the crossing
+  side; arcs shorter than that probe fraction stop producing hits, and lowering `probe` catches
+  shorter arcs. `rk45_hybrid` validates `probe` in its `requires`; terminal event drivers ignore
+  it.
+- Multiple event functions share the single `event` slot through a documented product shape:
+  pass `g = g_a * g_b` with `Direction.Any` and dispatch in `on_event` from `|g_a|` vs `|g_b|`
+  at the hit. Direction applies to the product and tangential roots still need a sign change.
 - Callbacks are inline closures or named functions; stored closures cannot capture in Blood and
   callbacks cannot fail or be stored by the driver.
 - **DOP853 events** (`locate_event853`, `rk853_event`): same `Direction`/`EventOptions`/
