@@ -216,12 +216,14 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   impl, for example `Particle<math.DVec2>` or a custom state type.
 - `InnerProduct` adds `dot`, precision hints with defaults (`krylov_tolerance()` at `1e-10`,
   overridden to `1e-5` for `f32`/`Vec2`/`Vec3`; `fd_relative()` at `sqrt(f64 eps)`, overridden
-  to `sqrt(f32 eps)`; both delegated by `Particle<S>`), and the required `jvp` hook
-  `(f, t, y, f0, dt, v) -> (J v, calls)`. Built-in states call the public
-  `sim.finite_difference_jvp` helper; custom states can override `jvp` with an analytic Jacobian
-  product and report the field calls they make so `report.nfev` stays exact.
-  `Implicit<M>.factor` returns `(Option<M>, calls)` and `.solve` applies the factor. `ROS23_D`
-  and `ROS23_E32` are the method constants.
+  to `sqrt(f32 eps)`; both delegated by `Particle<S>`), the `jvp` hook
+  `(f, t, y, f0, dt, v) -> (J v, calls)`, and the `precondition(r)` right-preconditioner hook
+  (identity for built-in states, delegated componentwise by `Particle<S>`). Built-in states call
+  the public `sim.finite_difference_jvp` helper; custom states can override `jvp` with an
+  analytic Jacobian product and report the field calls they make so `report.nfev` stays exact.
+  Override `precondition` with an approximate inverse to accelerate stiff matrix-free solves
+  without changing the ODE solution. `Implicit<M>.factor` returns `(Option<M>, calls)` and
+  `.solve` applies the factor. `ROS23_D` and `ROS23_E32` are the method constants.
 - `Ros23Step<S>` is `{ state, error, dt_next }`; `error <= 1.0` accepts the attempt.
 - Forward and backward time, zero span, `dt0`/`dt_max` and FSAL reuse work as in `rk45`.
 - Stop reasons: `ReachedEnd`, `MaxSteps`, `Stalled` (a singular or non-finite factor shrinks the
@@ -229,8 +231,9 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
 - Limits: `Implicit` covers the six built-in scalar/vector types; custom states and
   `Particle<S>` use the matrix-free path. Matrix-free tolerance and finite-difference steps
   follow `InnerProduct.krylov_tolerance()`/`fd_relative()`, with single-precision overrides;
-  custom `InnerProduct.jvp` hooks can supply analytic Jacobian products. Matrix-free
-  preconditioning is still future work. No dense output/events for ROS23 yet; higher-order stiff
+  custom `InnerProduct.jvp` hooks can supply analytic Jacobian products and
+  `InnerProduct.precondition` hooks can supply right preconditioners. Built-in/automatic
+  preconditioners are future work. No dense output/events for ROS23 yet; higher-order stiff
   methods are future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables
   and references.
 
@@ -548,7 +551,7 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: stiff follow-ups such as preconditioning, ROS23 dense
+Next steps, in priority order: stiff follow-ups such as built-in preconditioners, ROS23 dense
 output/events and higher-order methods (`docs/STIFF.md`).
 
 ## Examples
@@ -565,10 +568,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.20.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.21.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.20.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.21.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -604,7 +607,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
 `segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
-`dop853_hybrid_tests.blood`): 177 tests
+`dop853_hybrid_tests.blood`): 178 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -625,7 +628,8 @@ requested-time sampling and its validation (`rk45_times`, `rk853_times` includin
 forward/backward/contiguity/vector states/exhaustion, DOP853 dense-stage `nfev` accounting),
 N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
 linear/nonlinear/L-stable/Prothero-Robinson/particle cases plus single-precision direct and
-precision-aware matrix-free paths and custom `jvp` hooks with exact `nfev` and stop reasons,
+precision-aware matrix-free paths, custom `jvp` and preconditioner hooks with exact `nfev` and
+stop reasons,
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
 interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`;
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) records a reference baseline, the machine used and the

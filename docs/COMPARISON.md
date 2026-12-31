@@ -5,7 +5,7 @@
 output, root finding and diagnostics. It additionally owns a small symplectic particle layer and
 runs under Blood's `Space` trait with no allocation.
 
-## Feature matrix (sim v0.20.0; other libraries checked 2026-12-30)
+## Feature matrix (sim v0.21.0; other libraries checked 2026-12-30)
 
 Compared versions: SciPy 1.18.1 (`solve_ivp`), Rust `ode_solvers` 0.6.3, Boost.Odeint as shipped
 in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKODE).

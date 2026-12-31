@@ -36,6 +36,10 @@ pub trait InnerProduct {
     /// number of calls to `f` you actually made so `report.nfev` stays exact. The built-ins use
     /// `finite_difference_jvp`; override this to supply an analytic product.
     fn jvp(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, dt: f64, v: Self) -> (Self, u64)
+    /// Right preconditioner `M^-1 r` applied before each matrix-free BiCGSTAB shifted solve.
+    /// Return `r` for the identity, or override to supply an approximate inverse (for example a
+    /// diagonal or physics-based scaling) without changing the ODE solution.
+    fn precondition(r: Self) -> Self
 }
 
 impl InnerProduct for f64 {
@@ -43,6 +47,7 @@ impl InnerProduct for f64 {
     fn jvp(f: (f64, f64) -> f64, t: f64, y: f64, f0: f64, dt: f64, v: f64) -> (f64, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
     }
+    fn precondition(r: f64) -> f64 { r }
 }
 
 impl InnerProduct for f32 {
@@ -52,6 +57,7 @@ impl InnerProduct for f32 {
     fn jvp(f: (f64, f32) -> f32, t: f64, y: f32, f0: f32, dt: f64, v: f32) -> (f32, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
     }
+    fn precondition(r: f32) -> f32 { r }
 }
 
 impl InnerProduct for math.DVec2 {
@@ -59,6 +65,7 @@ impl InnerProduct for math.DVec2 {
     fn jvp(f: (f64, math.DVec2) -> math.DVec2, t: f64, y: math.DVec2, f0: math.DVec2, dt: f64, v: math.DVec2) -> (math.DVec2, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
     }
+    fn precondition(r: math.DVec2) -> math.DVec2 { r }
 }
 
 impl InnerProduct for math.DVec3 {
@@ -66,6 +73,7 @@ impl InnerProduct for math.DVec3 {
     fn jvp(f: (f64, math.DVec3) -> math.DVec3, t: f64, y: math.DVec3, f0: math.DVec3, dt: f64, v: math.DVec3) -> (math.DVec3, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
     }
+    fn precondition(r: math.DVec3) -> math.DVec3 { r }
 }
 
 impl InnerProduct for math.Vec2 {
@@ -77,6 +85,7 @@ impl InnerProduct for math.Vec2 {
     fn jvp(f: (f64, math.Vec2) -> math.Vec2, t: f64, y: math.Vec2, f0: math.Vec2, dt: f64, v: math.Vec2) -> (math.Vec2, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
     }
+    fn precondition(r: math.Vec2) -> math.Vec2 { r }
 }
 
 impl InnerProduct for math.Vec3 {
@@ -88,6 +97,7 @@ impl InnerProduct for math.Vec3 {
     fn jvp(f: (f64, math.Vec3) -> math.Vec3, t: f64, y: math.Vec3, f0: math.Vec3, dt: f64, v: math.Vec3) -> (math.Vec3, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
     }
+    fn precondition(r: math.Vec3) -> math.Vec3 { r }
 }
 
 impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
@@ -98,6 +108,9 @@ impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
     fn fd_relative() -> f64 { InnerProduct.fd_relative<S>() }
     fn jvp(f: (f64, Particle<S>) -> Particle<S>, t: f64, y: Particle<S>, f0: Particle<S>, dt: f64, v: Particle<S>) -> (Particle<S>, u64) {
         finite_difference_jvp(f, t, y, f0, dt, v)
+    }
+    fn precondition(r: Particle<S>) -> Particle<S> {
+        Particle.new(InnerProduct.precondition<S>(r.pos), InnerProduct.precondition<S>(r.vel))
     }
 }
 
@@ -187,21 +200,22 @@ priv fn fd_time<S: Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Matrix-free shifted solve: (I - a J) x = b by BiCGSTAB with FD Jacobian-vector products.
+// Matrix-free shifted solve: (I - a J) x = b by right-preconditioned BiCGSTAB with JVP hooks.
 // ---------------------------------------------------------------------------------------------
 
 /// Half-iterations (each costs up to two Jacobian-vector products) before giving up.
 priv const LIN_MAX_ITER: u64 = 24u64
 
-/// Solve `(I - a J) x = b` for `x`, where `J v` is a forward-difference Jacobian-vector
-/// product of `f` at `(t, y)` (with `f0 = f(t, y)`) and `a = dt * d`.
+/// Solve `(I - a J) x = b` for `x`, where `J v` is a Jacobian-vector product of `f` at
+/// `(t, y)` (with `f0 = f(t, y)`) and `a = dt * d`.
 ///
-/// BiCGSTAB (van der Vorst 1992) starts from `x = 0` and stops when the residual norm is at
-/// most `S.krylov_tolerance() * norm(b)`, or reports failure on breakdown, a non-finite
-/// iterate, or after `LIN_MAX_ITER` iterations. Returns `(x, converged, calls)` where `calls`
-/// counts evaluations of `f` made by the Jacobian-vector products. Allocation-free: a fixed
-/// set of state vectors lives in loop registers; there is no Krylov basis and no matrix
-/// storage.
+/// BiCGSTAB (van der Vorst 1992) starts from `x = 0`, applies `InnerProduct.precondition`
+/// as a right preconditioner to the search directions, uses `InnerProduct.jvp` for `J v`, and
+/// stops when the residual norm is at most `InnerProduct.krylov_tolerance() * norm(b)` or
+/// reports failure on breakdown, a non-finite iterate, or after `LIN_MAX_ITER` iterations.
+/// Returns `(x, converged, calls)` where `calls` counts evaluations of `f` made by the
+/// Jacobian-vector products. Allocation-free: a fixed set of state vectors lives in loop
+/// registers; there is no Krylov basis and no matrix storage.
 priv fn bicgstab<S: InnerProduct + Space + Copy>(
     f: (f64, S) -> S,
     t: f64,
@@ -247,9 +261,10 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
             let beta = (rho / rho_old) * (alpha_old / omega_old)
             r.add(p.sub(v.scale(omega_old)).scale(beta))
         }
-        let (jp, cp) = InnerProduct.jvp<S>(f, t, y, f0, dt, p_next)
+        let p_hat = InnerProduct.precondition<S>(p_next)
+        let (jp, cp) = InnerProduct.jvp<S>(f, t, y, f0, dt, p_hat)
         let calls_p = calls + cp
-        let v_next = p_next.sub(jp.scale(a))
+        let v_next = p_hat.sub(jp.scale(a))
         let denom = InnerProduct.dot(r_hat, v_next)
         if denom == 0.0 || !finite(denom) {
             break (x, false, calls_p)
@@ -257,11 +272,12 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
         let alpha = rho / denom
         let s = r.sub(v_next.scale(alpha))
         if s.norm() <= tol {
-            break (x.add(p_next.scale(alpha)), true, calls_p)
+            break (x.add(p_hat.scale(alpha)), true, calls_p)
         }
-        let (jt, ct) = InnerProduct.jvp<S>(f, t, y, f0, dt, s)
+        let s_hat = InnerProduct.precondition<S>(s)
+        let (jt, ct) = InnerProduct.jvp<S>(f, t, y, f0, dt, s_hat)
         let calls_t = calls_p + ct
-        let tvec = s.sub(jt.scale(a))
+        let tvec = s_hat.sub(jt.scale(a))
         let tt = InnerProduct.dot(tvec, tvec)
         if !(tt > 0.0) || !finite(tt) {
             break (x, false, calls_t)
@@ -270,7 +286,7 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
         if omega == 0.0 || !finite(omega) {
             break (x, false, calls_t)
         }
-        let x_next = x.add(p_next.scale(alpha)).add(s.scale(omega))
+        let x_next = x.add(p_hat.scale(alpha)).add(s_hat.scale(omega))
         let r_next = s.sub(tvec.scale(omega))
         continue(i + 1u64, r_next, p_next, v_next, rho, alpha, omega, x_next, calls_t)
     }
@@ -800,7 +816,8 @@ pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(
 /// preconditions as `ros23`. The inner relative residual tolerance and finite-difference step
 /// come from `S.krylov_tolerance()` and `S.fd_relative()`; built-ins use `1e-10` and
 /// `sqrt(f64 eps)` for double precision, and `1e-5` and `sqrt(f32 eps)` for `f32`, `Vec2` and
-/// `Vec3`. Custom single-precision states can override those methods.
+/// `Vec3`. Custom states can override `jvp` with an analytic product and `precondition` with a
+/// right preconditioner; built-ins use identity preconditioning.
 pub fn ros23_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
     requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
 {

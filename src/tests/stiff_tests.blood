@@ -193,6 +193,53 @@ impl sim.InnerProduct for StiffLinearState {
     fn jvp(f: (f64, StiffLinearState) -> StiffLinearState, t: f64, y: StiffLinearState, f0: StiffLinearState, dt: f64, v: StiffLinearState) -> (StiffLinearState, u64) {
         (StiffLinearState { value: -2.0 * v.value }, 0u64)
     }
+    fn precondition(r: StiffLinearState) -> StiffLinearState {
+        StiffLinearState { value: 2.0 * r.value }
+    }
+}
+
+@derive(Copy)
+priv struct StiffZeroPrecondState {
+    value: f64
+}
+
+impl sim.Space for StiffZeroPrecondState {
+    fn zero() -> StiffZeroPrecondState { StiffZeroPrecondState { value: 0.0 } }
+    fn add(a: StiffZeroPrecondState, b: StiffZeroPrecondState) -> StiffZeroPrecondState {
+        StiffZeroPrecondState { value: a.value + b.value }
+    }
+    fn sub(a: StiffZeroPrecondState, b: StiffZeroPrecondState) -> StiffZeroPrecondState {
+        StiffZeroPrecondState { value: a.value - b.value }
+    }
+    fn scale(a: StiffZeroPrecondState, s: f64) -> StiffZeroPrecondState {
+        StiffZeroPrecondState { value: a.value * s }
+    }
+    fn norm(a: StiffZeroPrecondState) -> f64 { std.f64.abs(a.value) }
+    fn scaled_error(err: StiffZeroPrecondState, y: StiffZeroPrecondState, y_next: StiffZeroPrecondState, rtol: f64, atol: f64) -> f64 {
+        let scale = atol + rtol * std.f64.max(std.f64.abs(y.value), std.f64.abs(y_next.value))
+        std.f64.abs(err.value) / scale
+    }
+}
+
+impl sim.InnerProduct for StiffZeroPrecondState {
+    fn dot(a: StiffZeroPrecondState, b: StiffZeroPrecondState) -> f64 { a.value * b.value }
+    fn jvp(f: (f64, StiffZeroPrecondState) -> StiffZeroPrecondState, t: f64, y: StiffZeroPrecondState, f0: StiffZeroPrecondState, dt: f64, v: StiffZeroPrecondState) -> (StiffZeroPrecondState, u64) {
+        (StiffZeroPrecondState { value: -2.0 * v.value }, 0u64)
+    }
+    fn precondition(r: StiffZeroPrecondState) -> StiffZeroPrecondState {
+        StiffZeroPrecondState { value: 0.0 }
+    }
+}
+
+test "matrix-free preconditioner hook is applied by ROS23" {
+    let scaled = sim.InnerProduct.precondition<StiffLinearState>(StiffLinearState { value: 3.0 })
+    assert scaled.value == 6.0
+    let limited: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.1, max_steps: 5u64, ..sim.Options.default() }
+    let calls: u64 = 0
+    let blocked = sim.ros23_jf({ (_t: f64, y: StiffZeroPrecondState) -> StiffZeroPrecondState => { calls += 1; StiffZeroPrecondState { value: -2.0 * y.value } } }, 0.0, StiffZeroPrecondState { value: 1.0 }, 1.0, limited)
+    assert blocked.exhausted && blocked.steps == 0u64 && blocked.rejected == 5u64
+    assert blocked.stop == sim.StopReason.MaxSteps && blocked.t == 0.0
+    assert calls == blocked.nfev
 }
 
 test "stiff_inner_product jvp hook is used by matrix-free ROS23" {

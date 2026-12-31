@@ -3,6 +3,18 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.21.0 - 2026-12-31
+
+### Added
+
+- Right-preconditioned matrix-free ROS23: `InnerProduct.precondition(r)` hook applied to
+  BiCGSTAB search vectors. Built-in states use identity preconditioning, `Particle<S>` delegates
+  componentwise to `S`, and custom states can return an approximate inverse without changing
+  the ODE solution; `jvp`-based call accounting remains exact.
+- 1 new test in `src/tests/stiff_tests.blood` (178 total) covering a scaled custom
+  preconditioner on a successful `ros23_jf` run and a zero-preconditioner state that proves the
+  hook is applied through bounded rejection behavior.
+
 ## 0.20.0 - 2026-12-31
 
 ### Added

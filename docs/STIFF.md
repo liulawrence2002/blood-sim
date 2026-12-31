@@ -13,6 +13,7 @@ pub trait InnerProduct {
     fn krylov_tolerance() -> f64 { 1.0e-10 }
     fn fd_relative() -> f64 { 1.4901161193847656e-08 }
     fn jvp(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, dt: f64, v: Self) -> (Self, u64)
+    fn precondition(r: Self) -> Self
 }
 ```
 Implemented for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` and
@@ -24,6 +25,9 @@ both hints to `S`; custom single-precision states can override them. `jvp` is th
 product hook `(J v, calls)` used by matrix-free ROS23; built-in states call the public
 `finite_difference_jvp` helper, and custom states can implement an analytic product (returning
 the number of field calls made so `nfev` stays exact) or call the helper directly.
+`precondition` is the right preconditioner `M^-1 r` applied to BiCGSTAB search vectors; built-in
+states return `r` unchanged, `Particle<S>` delegates componentwise, and custom states can supply
+an approximate inverse without changing the ODE solution.
 
 ```blood
 pub trait Implicit<M> {
@@ -108,7 +112,8 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
   custom states and `Particle<S>` use the matrix-free path.
 - Matrix-free BiCGSTAB uses `InnerProduct.krylov_tolerance()` and `InnerProduct.fd_relative()`;
   built-ins choose double- or single-precision values, and custom states can override both.
-  Preconditioning remains future work.
+  Right preconditioning is available through `InnerProduct.precondition` (identity for
+  built-ins); built-in or automatic preconditioners remain future work.
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
