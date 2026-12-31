@@ -14,7 +14,7 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output, requested-time sampling
+  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output, observers, requested-time sampling
   events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
@@ -240,9 +240,13 @@ mirror `ros23`/`ros23_jf` (same loop, controllers, stop reasons and exact `nfev`
 `on_sample(t, y)` at requested times from `Ros23Dense`: times must be sorted in the integration
 direction inside `[t0, t1]` (else `std.Malformed { at }`), duplicates are allowed, endpoint
 times use the endpoints, interior samples cost no extra field evaluations, and an exhausted run
-leaves later times unsampled. `docs/STIFF.md` records method notes, measured tables and limits
-(ROS23 dense output and requested-time sampling exist; event drivers, accepted-step observers
-and adaptive preconditioners are future work).
+leaves later times unsampled. `ros23_each`/`ros23_jf_each` mirror the same drivers while calling
+`on_step(t, y)` at `t0` and after each accepted step; rejected attempts and failed factors are
+never reported, early stops report only accepted steps, zero span calls the observer once with
+`nfev = 0`, and a no-op observer matches the plain driver's report. `docs/STIFF.md` records
+method notes, measured tables and limits (ROS23 dense output, requested-time sampling and
+accepted-step observers exist; terminal event drivers and adaptive preconditioners are future
+work).
 
 ## Benchmarks
 

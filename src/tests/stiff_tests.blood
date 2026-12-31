@@ -1095,3 +1095,131 @@ test "stiff_ros23 times drivers allocate nothing" {
     let v = stiff_times_once()
     assert v > 0.0 && std.f64.is_finite(v)
 }
+
+test "stiff_ros23_each records forward and backward trajectories" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.ros23_each(stiff_forced, 0.0, 1.0, 1.0, options) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }
+    assert !report.exhausted && report.stop == sim.StopReason.ReachedEnd
+    assert ts.len() == report.steps + 1u64 && ys.len() == ts.len()
+    assert ts[0] == 0.0 && ts[ts.len() - 1u64] == 1.0
+    assert near(ys[ys.len() - 1u64], report.state, 1.0e-15)
+    for i in 0..ts.len() {
+        let exact = ts[i] - 1.0 + 2.0 * std.f64.exp(-ts[i])
+        assert near(ys[i], exact, 1.0e-5)
+        if i + 1u64 < ts.len() {
+            assert ts[i] <= ts[i + 1u64]
+        }
+    }
+    let plain = sim.ros23(stiff_forced, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev && report.state == plain.state
+
+    let bts: Vec<f64> = []
+    let bys: Vec<f64> = []
+    let back = sim.ros23_each(stiff_forced, 1.0, 2.0 * std.f64.exp(-1.0), 0.0, options) { t, y =>
+        bts.push(t)
+        bys.push(y)
+    }
+    assert !back.exhausted && back.t == 0.0
+    assert bts.len() == back.steps + 1u64
+    assert bts[0] == 1.0 && bts[bts.len() - 1u64] == 0.0
+    assert near(back.state, 1.0, 1.0e-5)
+    for i in 0..bts.len() {
+        let exact = bts[i] - 1.0 + 2.0 * std.f64.exp(-bts[i])
+        assert near(bys[i], exact, 1.0e-5)
+        if i + 1u64 < bts.len() {
+            assert bts[i] >= bts[i + 1u64]
+        }
+    }
+}
+
+test "stiff_ros23_jf_each records matrix-free trajectories" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-8, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.ros23_jf_each(stiff_forced, 0.0, 1.0, 1.0, options) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }
+    assert !report.exhausted && ts.len() == report.steps + 1u64
+    assert ts[0] == 0.0 && ts[ts.len() - 1u64] == 1.0
+    for i in 0..ts.len() {
+        let exact = ts[i] - 1.0 + 2.0 * std.f64.exp(-ts[i])
+        assert near(ys[i], exact, 1.0e-4)
+    }
+    let plain = sim.ros23_jf(stiff_forced, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev && report.state == plain.state
+
+    let popts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-6, max_steps: 2000u64, ..sim.Options.default() }
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.ZERO)
+    let ptimes: Vec<f64> = []
+    let plast: Vec<sim.Particle<math.DVec2>> = []
+    let pr = sim.ros23_jf_each(stiff_damped_particle, 0.0, p0, 0.5, popts) { t, p =>
+        ptimes.push(t)
+        plast.push(p)
+    }
+    assert !pr.exhausted && ptimes.len() == pr.steps + 1u64
+    assert ptimes[0] == 0.0 && ptimes[ptimes.len() - 1u64] == 0.5
+    for i in 0..ptimes.len() {
+        assert plast[i].pos.x > 0.0 && plast[i].pos.x <= 1.0
+        if i + 1u64 < ptimes.len() {
+            assert ptimes[i] <= ptimes[i + 1u64]
+        }
+    }
+    let pplain = sim.ros23_jf(stiff_damped_particle, 0.0, p0, 0.5, popts)
+    assert pr.steps == pplain.steps && pr.rejected == pplain.rejected
+    assert pr.nfev == pplain.nfev && pr.state.pos.x == pplain.state.pos.x
+    assert pr.state.vel.y == pplain.state.vel.y
+}
+
+test "stiff_ros23_each handles zero spans, rejected attempts and exhausted runs" {
+    let options: sim.Options = sim.Options.default()
+    let zero_seen: Vec<f64> = []
+    let zero = sim.ros23_each(stiff_nan_field, 1.0, 3.0, 1.0, options) { t, y =>
+        assert t == 1.0
+        zero_seen.push(y)
+    }
+    assert !zero.exhausted && zero.steps == 0u64 && zero.nfev == 0u64 && zero.state == 3.0
+    assert zero_seen.len() == 1u64 && zero_seen[0] == 3.0
+    let zero_jf = sim.ros23_jf_each(stiff_nan_field, 1.0, 3.0, 1.0, options, { _, _ => () })
+    assert !zero_jf.exhausted && zero_jf.steps == 0u64 && zero_jf.nfev == 0u64 && zero_jf.state == 3.0
+
+    let bad_seen: Vec<f64> = []
+    let bad = sim.ros23_each(stiff_nan_field, 0.0, 1.0, 1.0, options) { t, y =>
+        bad_seen.push(t + y)
+    }
+    assert bad.exhausted && bad.steps == 0u64 && bad.rejected > 0u64
+    assert bad_seen.len() == 1u64 && bad_seen[0] == 1.0
+
+    let capped: sim.Options = sim.Options { dt0: 0.01, max_steps: 1u64, ..sim.Options.default() }
+    let cap_ts: Vec<f64> = []
+    let cap = sim.ros23_each(stiff_forced, 0.0, 1.0, 1.0, capped) { t, _ =>
+        cap_ts.push(t)
+    }
+    assert cap.exhausted && cap.steps == 1u64 && cap_ts.len() == 2u64
+    assert cap_ts[0] == 0.0 && cap_ts[1] == cap.t
+    let cap_jf_ts: Vec<f64> = []
+    let cap_jf = sim.ros23_jf_each(stiff_forced, 0.0, 1.0, 1.0, capped) { t, _ =>
+        cap_jf_ts.push(t)
+    }
+    assert cap_jf.exhausted && cap_jf_ts.len() == cap_jf.steps + 1u64
+    assert cap_jf_ts[cap_jf_ts.len() - 1u64] == cap_jf.t
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_each_once() -> f64 {
+    let a = sim.ros23_each(stiff_forced, 0.0, 1.0, 1.0, sim.Options.default(), { _, _ => () }).state
+    let b = sim.ros23_jf_each(stiff_forced, 0.0, 1.0, 1.0, sim.Options.default(), { _, _ => () }).state
+    a + b
+}
+
+test "stiff_ros23 observers allocate nothing" {
+    let v = stiff_each_once()
+    assert v > 0.0 && std.f64.is_finite(v)
+}

@@ -57,10 +57,12 @@ pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64, pub de
 
 pub fn ros23_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn ros23<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn ros23_each<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
 pub fn ros23_times<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 
 pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn ros23_jf_each<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
 pub fn ros23_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 ```
 
@@ -88,6 +90,10 @@ pub fn ros23_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, ti
   endpoints, several interior times in one accepted step cost no extra field calls, and a run
   stopped early leaves later times unsampled. The loop, controllers, stop reasons and exact
   `nfev` match `ros23`/`ros23_jf`.
+- `ros23_each` and `ros23_jf_each` call `on_step(t, y)` at `t0` and after every accepted step;
+  rejected attempts and failed factors are not reported, and a run stopped early reports only
+  the accepted steps before the stop. Zero span calls `on_step(t0, y0)` once with `nfev = 0`;
+  a no-op observer matches `ros23`/`ros23_jf` in all report fields.
 
 ## Diagnostics and stop reasons
 
@@ -139,8 +145,9 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
-- Requested-time sampling is available through `ros23_times`/`ros23_jf_times`; terminal event
-  drivers and accepted-step observers for ROS23 remain future work.
+- Requested-time sampling (`ros23_times`/`ros23_jf_times`) and accepted-step observers
+  (`ros23_each`/`ros23_jf_each`) are available; terminal event drivers for ROS23 remain future
+  work.
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
 
 ## References

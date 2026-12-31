@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.26.0 - 2026-12-31
+
+### Added
+
+- ROS23 accepted-step observers: `ros23_each` (direct factor path) and `ros23_jf_each`
+  (matrix-free BiCGSTAB path) in `src/stiff.blood` integrate like `ros23`/`ros23_jf` and call
+  `on_step(t, y)` at `t0` and after every accepted step. Rejected attempts and failed factors
+  are not reported, early stops report only accepted steps before the stop, a zero-length
+  interval calls `on_step(t0, y0)` once with `nfev = 0`, and a no-op observer matches the plain
+  driver in `steps`, `rejected`, `nfev`, `stop` and `state`.
+- 4 new tests in `src/tests/stiff_tests.blood` (191 total) covering forward/backward trajectory
+  recording and parity, matrix-free scalar and particle observers, zero-span/rejected-attempt/
+  exhaustion behavior, and zero allocation.
+
 ## 0.25.0 - 2026-12-31
 
 ### Added
