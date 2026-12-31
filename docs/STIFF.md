@@ -23,8 +23,10 @@ pub trait Implicit<M> {
 ```
 `factor` builds `W = I - a J` by forward differences and returns its inverse factor (or `None`
 when singular or non-finite) plus the number of field evaluations it made. Built-in impls:
-`f64` (`M = f64`), `math.DVec2` (`M = (DVec2, DVec2)`), `math.DVec3`
-(`M = (DVec3, DVec3, DVec3)`).
+`f64` (`M = f64`), `f32` (`M = f32`), `math.DVec2` (`M = (DVec2, DVec2)`), `math.DVec3`
+(`M = (DVec3, DVec3, DVec3)`), `math.Vec2` (`M = (Vec2, Vec2)`) and `math.Vec3`
+(`M = (Vec3, Vec3, Vec3)`). Double-precision states perturb by `sqrt(f64 eps)`; `f32`/`Vec2`/
+`Vec3` use `sqrt(f32 eps)` so the finite-difference step is representable in single precision.
 
 ```blood
 pub const ROS23_D: f64 = 0.2928932188134524    // 1 / (2 + sqrt(2))
@@ -40,10 +42,11 @@ pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Repor
 ```
 
 - **Direct path** (`ros23`, `ros23_step`): one FD Jacobian factor per step is reused by all
-  three stages. Supported states are `f64`, `math.DVec2` and `math.DVec3`.
+  three stages. Supported states are `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2` and
+  `math.Vec3`.
 - **Matrix-free path** (`ros23_jf`, `ros23_jf_step`): each `W^-1 b` is a BiCGSTAB solve whose
   operator applies `J` by finite-difference Jacobian-vector products. Works for any
-  `InnerProduct` state, including `f32`, `math.Vec2`/`Vec3` and `Particle<S>`.
+  `InnerProduct` state, including `Particle<S>` and custom states without an `Implicit` impl.
 - Both paths advance with the second-order L-stable formula (no local extrapolation) and use
   `(dt / 6) (k1 - 2 k2 + k3)` as the third-order local error estimate through
   `Space.scaled_error`. `Options.pi` selects PI or I-only control with exponent `-1/3`, the same
@@ -55,11 +58,11 @@ pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Repor
 ## Diagnostics and stop reasons
 
 - `nfev` counts every call to `f` exactly. For the direct path each successful attempt costs
-  `1` time-derivative difference + `n` Jacobian columns + `2` stage values (`n` is 1, 2 or 3),
-  so scalar `y' = -y` costs `4` calls per attempt; the initial evaluation and the optional
-  automatic-first-step probe are counted too. Failures inside the factor are counted with the
-  columns they made before returning `None`. For `ros23_jf`, each BiCGSTAB Jacobian-vector
-  product is counted as it happens.
+  `1` time-derivative difference + `n` Jacobian columns + `2` stage values (`n` is 1, 2 or 3,
+  so `f64`/`f32` cost `4`, `DVec2`/`Vec2` cost `5`, and `DVec3`/`Vec3` cost `6` calls per
+  attempt); the initial evaluation and the optional automatic-first-step probe are counted too.
+  Failures inside the factor are counted with the columns they made before returning `None`.
+  For `ros23_jf`, each BiCGSTAB Jacobian-vector product is counted as it happens.
 - `stop` is `ReachedEnd`, `MaxSteps`, `Stalled` or `NonFinite`. A singular or non-finite factor
   rejects the attempt and shrinks the step; if the shrink stalls, the run returns
   `stop = Stalled`. A non-finite stage/error with a valid factor stops immediately with
@@ -91,11 +94,11 @@ These numbers were measured during the prototype review on the same machine and 
 
 ## Limitations and follow-ups
 
-- `Implicit<M>` exists only for `f64`, `math.DVec2` and `math.DVec3`; other states use the
-  matrix-free path.
+- `Implicit<M>` covers `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2` and `math.Vec3`;
+  custom states and `Particle<S>` use the matrix-free path.
 - The BiCGSTAB relative tolerance is a fixed `1e-10` tuned for `f64` states; single-precision
-  states pass loose tests but can hit a roundoff floor. A precision-aware inner tolerance and
-  preconditioning are future work.
+  matrix-free states can hit a roundoff floor (the direct `ros23` path is available for
+  `f32`/`Vec2`/`Vec3`). A precision-aware inner tolerance and preconditioning are future work.
 - Jacobians are forward differences; a user-supplied Jacobian/product would save evaluations.
 - No dense output, events, observers or requested-time sampling for ROS23 yet.
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.

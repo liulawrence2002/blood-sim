@@ -20,6 +20,7 @@
 | 0.13.0 | DOP853 hybrid callbacks: `rk853_hybrid` Continue/Stop/Reset on `Dense853` with lazy dense-stage accounting, backward runs and configurable probe |
 | 0.13.1 | Benchmark baseline recorded in `docs/benchmarks/` with environment details and optional compare workflow in `docs/BENCHMARKS.md` (not a CI gate) |
 | 0.13.2 | `docs/COMPARISON.md` audited against SciPy 1.18.1, `ode_solvers` 0.6.3, Boost 1.93.0 / Odeint, DifferentialEquations.jl 8.1.2 and SUNDIALS 7.9.0; feature matrix updated to `sim` v0.13.1 and all source links checked |
+| 0.14.0 | Direct ROS23 `Implicit<M>` impls for `f32`, `math.Vec2` and `math.Vec3` with f32-scaled finite differences, exact `nfev`, singular-factor handling and zero-allocation tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
@@ -32,9 +33,8 @@ The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its proto
    per accepted segment and accounts for its three extra field evaluations in `nfev`.
 3. **First-class multi-event hybrid API.** Replace the documented product-event pattern with a
    bounded multi-event driver that keeps an independent direction and probe state per event.
-4. **Stiff follow-ups.** `Implicit` impls for `f32`/`Vec2`/`Vec3`, precision-aware inner
-   tolerance and preconditioning, user-supplied Jacobian/JVP, ROS23 dense output/events, and
-   higher-order stiff methods (Radau/Rodas) later.
+4. **Stiff follow-ups.** Precision-aware inner tolerance and preconditioning, user-supplied
+   Jacobian/JVP, ROS23 dense output/events, and higher-order stiff methods (Radau/Rodas) later.
 
 ## Non-goals for now
 

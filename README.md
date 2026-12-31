@@ -207,23 +207,24 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
 ```
 
 - Direct path `ros23_step` / `ros23` uses `S: Implicit<M>` (`Implicit` built in for `f64`,
-  `math.DVec2`, `math.DVec3`): one forward-difference Jacobian factor per attempt, reused by
-  all three stages.
+  `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3`): one forward-difference Jacobian
+  factor per attempt, reused by all three stages, with a perturbation scaled to the state
+  precision (`sqrt(f64 eps)` or `sqrt(f32 eps)`).
 - Matrix-free path `ros23_jf_step` / `ros23_jf` uses `S: InnerProduct + Space + Copy`
   (`InnerProduct` built in for scalars, `math` vectors and `Particle<S>`): every stage is a
   BiCGSTAB solve applying `J` by finite differences. It works for states with no `Implicit`
-  impl, for example `Particle<math.DVec2>` or `math.Vec2`.
+  impl, for example `Particle<math.DVec2>` or a custom state type.
 - `InnerProduct` adds `dot`; `Implicit<M>.factor` returns `(Option<M>, calls)` and `.solve`
   applies the factor. `ROS23_D` and `ROS23_E32` are the method constants.
 - `Ros23Step<S>` is `{ state, error, dt_next }`; `error <= 1.0` accepts the attempt.
 - Forward and backward time, zero span, `dt0`/`dt_max` and FSAL reuse work as in `rk45`.
 - Stop reasons: `ReachedEnd`, `MaxSteps`, `Stalled` (a singular or non-finite factor shrinks the
   step until it stalls) and `NonFinite` (non-finite stage/error with a valid factor).
-- Limits: `Implicit` exists only for the three double-precision built-ins; BiCGSTAB uses a
-  fixed `1e-10` relative tolerance tuned for `f64` (single-precision states need loose tests and
-  can hit the roundoff floor); no dense output/events for ROS23 yet; higher-order stiff methods
-  are future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and
-  references.
+- Limits: `Implicit` covers the six built-in scalar/vector types; custom states and
+  `Particle<S>` use the matrix-free path. BiCGSTAB uses a fixed `1e-10` relative tolerance tuned
+  for `f64` (single-precision states should prefer the direct path; matrix-free can hit the
+  roundoff floor). No dense output/events for ROS23 yet; higher-order stiff methods are future
+  work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and references.
 
 ## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
 
@@ -540,10 +541,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.13.2` tag:
+Blood has no central registry: add the package straight from this repository's `v0.14.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.13.2 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.14.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -578,7 +579,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
-`segments_tests.blood`, `hybrid_robustness_tests.blood`, `dop853_hybrid_tests.blood`): 150 tests
+`segments_tests.blood`, `hybrid_robustness_tests.blood`, `dop853_hybrid_tests.blood`): 153 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -595,7 +596,8 @@ root-at-start probe and two-event product dispatch, the observer (`rk45_each`, `
 requested-time sampling and its validation (`rk45_times`, `rk853_times` including dense-stage
 `nfev` accounting), dense segments (`rk45_segments` forward/backward/contiguity/vector
 states/exhaustion), N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
-linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and stop reasons,
+linear/nonlinear/L-stable/Prothero-Robinson/particle cases plus single-precision direct and
+matrix-free paths with exact `nfev` and stop reasons,
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
 interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`;
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) records a reference baseline, the machine used and the

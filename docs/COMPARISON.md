@@ -62,8 +62,8 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
   Runge-Kutta, `SPRKStep` for symplectic systems, rootfinding, pluggable `SUNAdaptController`
   controllers and Hermite/Lagrange dense output. `sim.ros23` and `sim.ros23_jf`
   (docs/STIFF.md) are the small first step toward this: L-stable order-2 Rosenbrock with
-  forward-difference Jacobians for `f64`/`DVec2`/`DVec3` and a matrix-free BiCGSTAB path for
-  `InnerProduct` states.
+  forward-difference Jacobians for `f64`/`f32`/`DVec2`/`DVec3`/`Vec2`/`Vec3` and a matrix-free
+  BiCGSTAB path for `InnerProduct` states.
 
 ## Measured notes
 

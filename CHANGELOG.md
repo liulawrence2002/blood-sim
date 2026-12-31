@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.14.0 - 2026-12-30
+
+### Added
+
+- Direct `Implicit<M>` implementations for `f32` (`M = f32`), `math.Vec2`
+  (`M = (Vec2, Vec2)`) and `math.Vec3` (`M = (Vec3, Vec3, Vec3)`), so `ros23` and `ros23_step`
+  now integrate all six built-in scalar and vector state types without falling back to the
+  matrix-free BiCGSTAB path.
+- Single-precision finite-difference columns use `sqrt(f32 eps) * max(|y|, |a| * |f0|)` so the
+  perturbation is representable in `f32`; factor inversions are computed in `f64` and stored in
+  the state precision, with the same singular/non-finite rejection and exact `nfev` accounting
+  as the double-precision impls.
+- 3 new tests in `src/tests/stiff_tests.blood` (153 total) covering `Implicit` factor/solve and
+  singular counts for `f32`/`Vec2`/`Vec3`, single-precision direct `ros23` drivers with exact
+  call counts, and a zero-allocation budget for the new direct paths.
+
 ## 0.13.2 - 2026-12-30
 
 ### Docs and benchmarks

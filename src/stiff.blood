@@ -61,8 +61,11 @@ impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
 // Finite-difference helpers.
 // ---------------------------------------------------------------------------------------------
 
-/// `sqrt(machine epsilon)`: the relative perturbation for forward-difference derivatives.
+/// `sqrt(machine epsilon)`: the relative perturbation for double-precision forward differences.
 priv const FD_REL: f64 = 1.4901161193847656e-08
+
+/// `sqrt(f32 machine epsilon)`: the relative perturbation for single-precision states.
+priv const FD_REL_F32: f64 = 0.00034526698300124393
 
 /// Perturbation for a directional derivative at `(t, y)`:
 /// `sqrt(eps) * max(norm(y), |dt| * norm(f0))`, or `sqrt(eps)` when that scale is zero.
@@ -86,6 +89,19 @@ priv fn fd_column_step(y: f64, f0: f64, a: f64) -> f64 {
     } else {
         FD_REL
     }
+}
+
+/// Perturbation for one finite-difference Jacobian column of a single-precision state
+/// component: `sqrt(f32 eps) * max(|y|, |a| * |f0|)`, or `sqrt(f32 eps)` when that scale is
+/// zero. The larger step avoids rounding the perturbation away in `f32`.
+priv fn fd_f32_step(y: f64, f0: f64, a: f64) -> f32 {
+    let scale = std.f64.max(std.f64.abs(y), std.f64.abs(a * f0))
+    let d = if scale > 0.0 && finite(scale) {
+        FD_REL_F32 * scale
+    } else {
+        FD_REL_F32
+    }
+    d.to_f32()
 }
 
 /// Forward-difference Jacobian-vector product `J v Γëê (f(t, y + d v) - f0) / d` with
@@ -225,13 +241,15 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
 /// the Rosenbrock diagonal weight. `M` is the factored operator returned by `factor` and
 /// consumed by `solve`; one factor is reused for all three stages of a step.
 ///
-/// The built-in implementations cover `f64`, `math.DVec2` and `math.DVec3`: `J` is formed by
-/// forward differences (one evaluation of `f` per component, `sqrt(eps)` relative
-/// perturbation), and the factor is the inverse of `I - a J` stored as its columns:
-/// `f64` for `f64`, `(DVec2, DVec2)` for `DVec2`, `(DVec3, DVec3, DVec3)` for `DVec3`.
-/// `factor` returns `(None, calls)` for a singular or non-finite factor, which rejects the step
-/// and shrinks `dt`; `calls` is the number of field evaluations `factor` made (the state
-/// dimension for the built-in implementations) so drivers can report exact `nfev`.
+/// The built-in implementations cover `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`
+/// and `math.Vec3`: `J` is formed by forward differences (one evaluation of `f` per component,
+/// `sqrt(eps)` relative perturbation for that precision), and the factor is the inverse of
+/// `I - a J` stored as its columns: `f64` for `f64`, `f32` for `f32`, `(DVec2, DVec2)` for
+/// `DVec2`, `(DVec3, DVec3, DVec3)` for `DVec3`, `(Vec2, Vec2)` for `Vec2` and
+/// `(Vec3, Vec3, Vec3)` for `Vec3`. `factor` returns `(None, calls)` for a singular or
+/// non-finite factor, which rejects the step and shrinks `dt`; `calls` is the number of field
+/// evaluations `factor` made (the state dimension for the built-in implementations) so drivers
+/// can report exact `nfev`.
 pub trait Implicit<M> {
     /// Approximate `J = df/dy` at `(t, y)` (given `f0 = f(t, y)`) and factor `I - a J`.
     /// Returns the factor (or `None` when singular/non-finite) and the number of calls to `f`.
@@ -252,6 +270,149 @@ impl Implicit<f64> for f64 {
         }
     }
     fn solve(m: f64, b: f64) -> f64 { m * b }
+}
+
+impl Implicit<f32> for f32 {
+    fn factor(f: (f64, f32) -> f32, t: f64, y: f32, f0: f32, a: f64) -> (Option<f32>, u64) {
+        let eps = fd_f32_step(y.to_f64(), f0.to_f64(), a)
+        if !(eps > 0.0f32) || !finite(eps.to_f64()) {
+            return (Option.None, 0u64)
+        }
+        let at = y + eps
+        if at == y {
+            return (Option.None, 0u64)
+        }
+        let j = (f(t, at).to_f64() - f0.to_f64()) / eps.to_f64()
+        let w = 1.0 - a * j
+        if w == 0.0 || !finite(w) {
+            return (Option.None, 1u64)
+        }
+        let inv = (1.0 / w).to_f32()
+        if !finite(inv.to_f64()) || inv == 0.0f32 {
+            return (Option.None, 1u64)
+        }
+        (Option.Some(inv), 1u64)
+    }
+    fn solve(m: f32, b: f32) -> f32 { m * b }
+}
+
+impl Implicit<(math.Vec2, math.Vec2)> for math.Vec2 {
+    fn factor(
+        f: (f64, math.Vec2) -> math.Vec2,
+        t: f64,
+        y: math.Vec2,
+        f0: math.Vec2,
+        a: f64,
+    ) -> (Option<(math.Vec2, math.Vec2)>, u64) {
+        let ex = fd_f32_step(y.x.to_f64(), f0.x.to_f64(), a)
+        let ey = fd_f32_step(y.y.to_f64(), f0.y.to_f64(), a)
+        if !(ex > 0.0f32) || !(ey > 0.0f32) || !finite(ex.to_f64()) || !finite(ey.to_f64()) {
+            return (Option.None, 0u64)
+        }
+        let x_shift = y.x + ex
+        let y_shift = y.y + ey
+        if x_shift == y.x || y_shift == y.y {
+            return (Option.None, 0u64)
+        }
+        let r0 = f(t, math.Vec2.new(x_shift, y.y))
+        let r1 = f(t, math.Vec2.new(y.x, y_shift))
+        let exd = ex.to_f64()
+        let eyd = ey.to_f64()
+        let j0x = (r0.x.to_f64() - f0.x.to_f64()) / exd
+        let j0y = (r0.y.to_f64() - f0.y.to_f64()) / exd
+        let j1x = (r1.x.to_f64() - f0.x.to_f64()) / eyd
+        let j1y = (r1.y.to_f64() - f0.y.to_f64()) / eyd
+        // W = I - a J with columns w0 = e_x - a j0 and w1 = e_y - a j1.
+        let w00 = 1.0 - a * j0x
+        let w10 = -a * j0y
+        let w01 = -a * j1x
+        let w11 = 1.0 - a * j1y
+        let det = w00 * w11 - w01 * w10
+        if det == 0.0 || !finite(det) || !finite(w00) || !finite(w01) || !finite(w10) || !finite(w11) {
+            return (Option.None, 2u64)
+        }
+        let c0x = (w11 / det).to_f32()
+        let c0y = (-w10 / det).to_f32()
+        let c1x = (-w01 / det).to_f32()
+        let c1y = (w00 / det).to_f32()
+        if !finite(c0x.to_f64()) || !finite(c0y.to_f64()) || !finite(c1x.to_f64()) || !finite(c1y.to_f64()) {
+            return (Option.None, 2u64)
+        }
+        (Option.Some((math.Vec2.new(c0x, c0y), math.Vec2.new(c1x, c1y))), 2u64)
+    }
+    fn solve(m: (math.Vec2, math.Vec2), b: math.Vec2) -> math.Vec2 {
+        m.0.scale(b.x).add(m.1.scale(b.y))
+    }
+}
+
+impl Implicit<(math.Vec3, math.Vec3, math.Vec3)> for math.Vec3 {
+    fn factor(
+        f: (f64, math.Vec3) -> math.Vec3,
+        t: f64,
+        y: math.Vec3,
+        f0: math.Vec3,
+        a: f64,
+    ) -> (Option<(math.Vec3, math.Vec3, math.Vec3)>, u64) {
+        let ex = fd_f32_step(y.x.to_f64(), f0.x.to_f64(), a)
+        let ey = fd_f32_step(y.y.to_f64(), f0.y.to_f64(), a)
+        let ez = fd_f32_step(y.z.to_f64(), f0.z.to_f64(), a)
+        if !(ex > 0.0f32) || !(ey > 0.0f32) || !(ez > 0.0f32) || !finite(ex.to_f64()) || !finite(ey.to_f64()) || !finite(ez.to_f64()) {
+            return (Option.None, 0u64)
+        }
+        let x_shift = y.x + ex
+        let y_shift = y.y + ey
+        let z_shift = y.z + ez
+        if x_shift == y.x || y_shift == y.y || z_shift == y.z {
+            return (Option.None, 0u64)
+        }
+        let r0 = f(t, math.Vec3.new(x_shift, y.y, y.z))
+        let r1 = f(t, math.Vec3.new(y.x, y_shift, y.z))
+        let r2 = f(t, math.Vec3.new(y.x, y.y, z_shift))
+        let exd = ex.to_f64()
+        let eyd = ey.to_f64()
+        let ezd = ez.to_f64()
+        let j0 = math.DVec3.new(
+            (r0.x.to_f64() - f0.x.to_f64()) / exd,
+            (r0.y.to_f64() - f0.y.to_f64()) / exd,
+            (r0.z.to_f64() - f0.z.to_f64()) / exd,
+        )
+        let j1 = math.DVec3.new(
+            (r1.x.to_f64() - f0.x.to_f64()) / eyd,
+            (r1.y.to_f64() - f0.y.to_f64()) / eyd,
+            (r1.z.to_f64() - f0.z.to_f64()) / eyd,
+        )
+        let j2 = math.DVec3.new(
+            (r2.x.to_f64() - f0.x.to_f64()) / ezd,
+            (r2.y.to_f64() - f0.y.to_f64()) / ezd,
+            (r2.z.to_f64() - f0.z.to_f64()) / ezd,
+        )
+        // W = I - a J with columns w_i = e_i - a j_i.
+        let w0 = math.DVec3.new(1.0 - a * j0.x, -a * j0.y, -a * j0.z)
+        let w1 = math.DVec3.new(-a * j1.x, 1.0 - a * j1.y, -a * j1.z)
+        let w2 = math.DVec3.new(-a * j2.x, -a * j2.y, 1.0 - a * j2.z)
+        let det = w0.dot(w1.cross(w2))
+        if det == 0.0 || !finite(det) {
+            return (Option.None, 3u64)
+        }
+        let r0i = w1.cross(w2).scale(1.0 / det)
+        let r1i = w2.cross(w0).scale(1.0 / det)
+        let r2i = w0.cross(w1).scale(1.0 / det)
+        let c0d = math.DVec3.new(r0i.x, r1i.x, r2i.x)
+        let c1d = math.DVec3.new(r0i.y, r1i.y, r2i.y)
+        let c2d = math.DVec3.new(r0i.z, r1i.z, r2i.z)
+        let c0 = math.Vec3.new(c0d.x.to_f32(), c0d.y.to_f32(), c0d.z.to_f32())
+        let c1 = math.Vec3.new(c1d.x.to_f32(), c1d.y.to_f32(), c1d.z.to_f32())
+        let c2 = math.Vec3.new(c2d.x.to_f32(), c2d.y.to_f32(), c2d.z.to_f32())
+        if !finite(c0.x.to_f64()) || !finite(c0.y.to_f64()) || !finite(c0.z.to_f64()) ||
+           !finite(c1.x.to_f64()) || !finite(c1.y.to_f64()) || !finite(c1.z.to_f64()) ||
+           !finite(c2.x.to_f64()) || !finite(c2.y.to_f64()) || !finite(c2.z.to_f64()) {
+            return (Option.None, 3u64)
+        }
+        (Option.Some((c0, c1, c2)), 3u64)
+    }
+    fn solve(m: (math.Vec3, math.Vec3, math.Vec3), b: math.Vec3) -> math.Vec3 {
+        m.0.scale(b.x).add(m.1.scale(b.y)).add(m.2.scale(b.z))
+    }
 }
 
 impl Implicit<(math.DVec2, math.DVec2)> for math.DVec2 {
@@ -467,9 +628,10 @@ priv fn ros23_jf_core<S: InnerProduct + Space + Copy>(
 ///
 /// The method advances with the second-order, L-stable formula (no local extrapolation) and
 /// estimates its local error by the third-order formula `(dt / 6)(k1 - 2 k2 + k3)`. One FD
-/// Jacobian factor serves all three stages. Requires `S: Implicit<M>` (`f64`, `math.DVec2`
-/// and `math.DVec3` implement it); `ros23_jf_step` is the matrix-free variant that needs
-/// only `InnerProduct`. Returns the candidate state, a per-component scaled error estimate
+/// Jacobian factor serves all three stages. Requires `S: Implicit<M>` (built in for `f64`,
+/// `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2` and `math.Vec3`); `ros23_jf_step` is the
+/// matrix-free variant that needs only `InnerProduct`. Returns the candidate state, a
+/// per-component scaled error estimate
 /// (`<= 1.0` accepts) and a suggested signed next step. `dt` must be finite and nonzero, `t`
 /// finite, and `rtol`/`atol` finite and positive (violations trap `requires_violation`).
 pub fn ros23_step<S: Implicit<M> + Space + Copy, M: Copy>(
@@ -591,8 +753,8 @@ pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(
 /// (counting every field evaluation inside the Krylov solves), FSAL reuse, PI controller and
 /// preconditions as `ros23`. The inner relative residual tolerance is a fixed `LIN_TOL`
 /// (`1e-10`) tuned for `f64` states; single-precision states (`f32`, `math.Vec2`, `math.Vec3`)
-/// pass loose smoke tests but their roundoff floor can make `LIN_TOL` unreachable, rejecting
-/// steps until a precision-aware inner tolerance lands.
+/// can hit their roundoff floor and reject steps, so prefer the direct `ros23` path for them
+/// until a precision-aware inner tolerance lands.
 pub fn ros23_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
     requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
 {

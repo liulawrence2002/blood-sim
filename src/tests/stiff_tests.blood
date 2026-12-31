@@ -585,3 +585,125 @@ test "stiff_ros23_jf steps single-precision states" {
     assert near(v.state.x.to_f64(), std.f64.cos(1.0), 1.0e-2)
     assert near(v.state.y.to_f64(), -std.f64.sin(1.0), 1.0e-2)
 }
+
+priv fn stiff_double_f32(t: f64, y: f32) -> f32 { 2.0f32 * y }
+
+priv fn stiff_system_vec2(t: f64, y: math.Vec2) -> math.Vec2 {
+    math.Vec2.new(-500.5f32 * y.x + 499.5f32 * y.y, 499.5f32 * y.x - 500.5f32 * y.y)
+}
+
+priv fn stiff_double_vec2(t: f64, y: math.Vec2) -> math.Vec2 {
+    math.Vec2.new(2.0f32 * y.x, 2.0f32 * y.y)
+}
+
+priv fn stiff_h32(v: math.Vec3) -> math.Vec3 {
+    let k = (2.0f32 / 3.0f32) * (v.x + v.y + v.z)
+    math.Vec3.new(v.x - k, v.y - k, v.z - k)
+}
+
+priv fn stiff_mild_vec3(t: f64, y: math.Vec3) -> math.Vec3 {
+    let u = stiff_h32(y)
+    stiff_h32(math.Vec3.new(-2.0f32 * u.x, -u.y, -0.5f32 * u.z))
+}
+
+priv fn stiff_double_vec3(t: f64, y: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(2.0f32 * y.x, 2.0f32 * y.y, 2.0f32 * y.z)
+}
+
+priv fn stiff_rot_vec3(t: f64, y: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(y.y, -y.x, -0.5f32 * y.z)
+}
+
+test "stiff_implicit covers single-precision state types" {
+    // f32 scalar: f = 2 y, a = 0.1 -> (1 - 0.2)^{-1} = 1.25.
+    let (fm32, fc32) = sim.Implicit.factor(stiff_double_f32, 0.0, 1.0f32, 2.0f32, 0.1)
+    assert fc32 == 1u64
+    let .Some(m32) = fm32 else {
+        assert false
+    }
+    assert std.f64.abs(sim.Implicit.solve(m32, 3.0f32).to_f64() - 3.75) < 5.0e-3
+
+    // Vec2: same coupled stiff modes as the DVec2 test, inverted in f64 and stored as f32.
+    let b2 = math.Vec2.new(1.0, 2.0)
+    let a2 = 0.01
+    let (fmv2, fcv2) = sim.Implicit.factor(stiff_system_vec2, 0.0, b2, stiff_system_vec2(0.0, b2), a2)
+    assert fcv2 == 2u64
+    let .Some(mv2) = fmv2 else {
+        assert false
+    }
+    let xv2 = sim.Implicit.solve(mv2, b2)
+    let c1 = 1.5
+    let c2 = -0.5
+    let want_x = c1 / (1.0 + a2) + c2 / (1.0 + 1000.0 * a2)
+    let want_y = c1 / (1.0 + a2) - c2 / (1.0 + 1000.0 * a2)
+    assert std.f64.abs(xv2.x.to_f64() - want_x) < 1.0e-2
+    assert std.f64.abs(xv2.y.to_f64() - want_y) < 1.0e-2
+
+    // Vec3: mild coupled system H diag(-2, -1, -0.5) H; exact inverse from the DVec3 Householder.
+    let y3 = math.Vec3.new(1.0, 2.0, -1.0)
+    let b3 = math.Vec3.new(0.3, -1.2, 2.0)
+    let a3 = 0.05
+    let (fmv3, fcv3) = sim.Implicit.factor(stiff_mild_vec3, 0.0, y3, stiff_mild_vec3(0.0, y3), a3)
+    assert fcv3 == 3u64
+    let .Some(mv3) = fmv3 else {
+        assert false
+    }
+    let xv3 = sim.Implicit.solve(mv3, b3)
+    let bd = math.DVec3.new(0.3, -1.2, 2.0)
+    let ud = stiff_h(bd)
+    let want_d = stiff_h(math.DVec3.new(ud.x / (1.0 + 2.0 * a3), ud.y / (1.0 + a3), ud.z / (1.0 + 0.5 * a3)))
+    let want3 = math.Vec3.new(want_d.x.to_f32(), want_d.y.to_f32(), want_d.z.to_f32())
+    assert xv3.sub(want3).norm() < 1.0e-2
+
+    // Singular factors are reported with exact column counts for all three f32 state types.
+    // At the origin the perturbation delta is exact in f32, so the linear derivative is exact too.
+    let (sf1, sc1) = sim.Implicit.factor(stiff_double_f32, 0.0, 0.0f32, 0.0f32, 0.5)
+    let (sf2, sc2) = sim.Implicit.factor(stiff_double_vec2, 0.0, math.Vec2.ZERO, math.Vec2.ZERO, 0.5)
+    let (sf3, sc3) = sim.Implicit.factor(stiff_double_vec3, 0.0, math.Vec3.ZERO, math.Vec3.ZERO, 0.5)
+    assert sf1.is_none() && sf2.is_none() && sf3.is_none()
+    assert sc1 == 1u64 && sc2 == 2u64 && sc3 == 3u64
+}
+
+test "stiff_ros23 direct path steps single-precision states" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-3, atol: 1.0e-5, dt0: 0.05, max_steps: 500u64, ..sim.Options.default() }
+
+    let calls32: u64 = 0
+    let r32 = sim.ros23({ (_t: f64, y: f32) -> f32 => { calls32 += 1; y } }, 0.0, 1.0f32, 1.0, opts)
+    assert !r32.exhausted && r32.t == 1.0
+    assert r32.steps > 1u64 && r32.steps < 50u64 && r32.rejected < 10u64
+    assert std.f64.abs(r32.state.to_f64() - std.f64.E) < 3.0e-2
+    assert calls32 == r32.nfev && r32.nfev == 1u64 + 4u64 * (r32.steps + r32.rejected)
+
+    let rv2 = sim.ros23(stiff_rot_vec2, 0.0, math.Vec2.new(1.0, 0.0), 1.0, opts)
+    assert !rv2.exhausted && rv2.t == 1.0
+    assert rv2.steps > 1u64 && rv2.steps < 50u64 && rv2.rejected < 10u64
+    assert near(rv2.state.x.to_f64(), std.f64.cos(1.0), 1.0e-2)
+    assert near(rv2.state.y.to_f64(), -std.f64.sin(1.0), 1.0e-2)
+    assert rv2.nfev == 1u64 + 5u64 * (rv2.steps + rv2.rejected)
+
+    let rv3 = sim.ros23(stiff_rot_vec3, 0.0, math.Vec3.new(1.0, 0.0, 1.0), 1.0, opts)
+    assert !rv3.exhausted && rv3.t == 1.0
+    assert rv3.steps > 1u64 && rv3.steps < 60u64 && rv3.rejected < 10u64
+    assert near(rv3.state.x.to_f64(), std.f64.cos(1.0), 1.0e-2)
+    assert near(rv3.state.y.to_f64(), -std.f64.sin(1.0), 1.0e-2)
+    assert near(rv3.state.z.to_f64(), std.f64.exp(-0.5), 1.0e-2)
+    assert rv3.nfev == 1u64 + 6u64 * (rv3.steps + rv3.rejected)
+
+    let s32 = sim.ros23_step(stiff_exp32, 0.0, 1.0f32, 0.01, sim.Options.default())
+    assert s32.error < 1.0
+    assert std.f64.abs(s32.state.to_f64() - std.f64.exp(0.01)) < 1.0e-3
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_single_precision_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-2, atol: 1.0e-4, max_steps: 200u64, ..sim.Options.default() }
+    let a = sim.ros23(stiff_exp32, 0.0, 1.0f32, 1.0, opts).state.to_f64()
+    let b = sim.ros23(stiff_rot_vec2, 0.0, math.Vec2.new(1.0, 0.0), 1.0, opts).state.x.to_f64()
+    let c = sim.ros23(stiff_rot_vec3, 0.0, math.Vec3.new(1.0, 0.0, 1.0), 1.0, opts).state.x.to_f64()
+    a + b + c
+}
+
+test "stiff single-precision direct paths allocate nothing" {
+    let v = stiff_single_precision_once()
+    assert v != 0.0 && std.f64.is_finite(v)
+}
