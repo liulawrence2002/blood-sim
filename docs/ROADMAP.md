@@ -26,15 +26,14 @@
 | 0.17.0 | First-class multi-event hybrid drivers `rk45_hybrid2`/`rk45_hybrid3` with independent per-event directions and root-at-start probes, callback/report event indices, reset/continue/stop dispatch and zero-allocation tests |
 | 0.17.1 | `docs/STIFF.md` references audited: stale links replaced, Boost link updated, measured step-count table rechecked on v0.17.0 code and synced with COMPARISON.md |
 | 0.18.0 | Precision-aware matrix-free ROS23: `InnerProduct.krylov_tolerance()`/`fd_relative()` defaults with single-precision overrides, improved single-precision `ros23_jf` accuracy and zero-allocation regression tests |
+| 0.19.0 | DOP853 multi-event hybrid overloads `rk853_hybrid2`/`rk853_hybrid3` with per-event directions/probes, shared lazy dense-stage accounting, reset/continue/stop dispatch and zero-allocation tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **DOP853 multi-event hybrid overloads.** Mirror `rk45_hybrid2`/`rk45_hybrid3` on `Dense853`
-   with lazy dense-stage accounting and independent per-event directions/probes.
-2. **Stiff follow-ups.** Matrix-free preconditioning, user-supplied Jacobian/JVP, ROS23 dense
+1. **Stiff follow-ups.** Matrix-free preconditioning, user-supplied Jacobian/JVP, ROS23 dense
    output/events, and higher-order stiff methods (Radau/Rodas) later.
 
 ## Non-goals for now

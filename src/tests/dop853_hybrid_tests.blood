@@ -167,3 +167,179 @@ priv fn dop853_hybrid_run_once() -> f64 {
 test "rk853_hybrid allocates nothing" {
     assert dop853_hybrid_run_once() > 0.0
 }
+
+priv fn dop853_multi_one(t: f64, y: f64) -> f64 { 1.0 }
+
+priv fn dop853_multi_half(t: f64, y: f64) -> f64 { t - 0.5 }
+
+priv fn dop853_multi_fall(t: f64, y: f64) -> f64 { 0.7 - t }
+
+priv fn dop853_multi_root_4(t: f64, y: f64) -> f64 { t - 0.4 }
+
+priv fn dop853_multi_root_6(t: f64, y: f64) -> f64 { t - 0.6 }
+
+priv fn dop853_multi_state_root(t: f64, y: f64) -> f64 { y - 0.2 }
+
+priv fn dop853_multi_short(t: f64, y: f64) -> f64 { t * (t - 1.0e-5) }
+
+priv fn dop853_multi_stop2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> {
+    if index == 1u64 { sim.EventAction.Stop } else { sim.EventAction.Continue }
+}
+
+priv fn dop853_multi_stop3(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> {
+    if index == 2u64 { sim.EventAction.Stop } else { sim.EventAction.Continue }
+}
+
+test "rk853_hybrid2 uses independent directions and reports event indices" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let indices: Vec<u64> = []
+    let times: Vec<f64> = []
+    let report = sim.rk853_hybrid2(
+        zero_field, dop853_multi_half, sim.Direction.Rising, dop853_multi_fall, sim.Direction.Falling,
+        0.0, 1.0, 1.0, options, sim.EventOptions.default(),
+    ) { index, hit =>
+        indices.push(index)
+        times.push(hit.t)
+        if index == 0u64 { sim.EventAction.Continue } else { sim.EventAction.Stop }
+    }
+    assert report.stopped && report.stop == sim.StopReason.Event
+    assert report.events == 2u64 && indices.len() == 2u64 && times.len() == 2u64
+    assert indices[0u64] == 0u64 && near(times[0u64], 0.5, 1.0e-9)
+    assert indices[1u64] == 1u64 && near(times[1u64], 0.7, 1.0e-9)
+    assert near(report.t, 0.7, 1.0e-9) && near(report.g, 0.0, 1.0e-9)
+    if report.last_event is .Some(last) {
+        assert last == 1u64
+    } else {
+        assert false
+    }
+
+    let ignored = sim.rk853_hybrid2(
+        zero_field, dop853_multi_half, sim.Direction.Falling, dop853_multi_fall, sim.Direction.Rising,
+        0.0, 1.0, 1.0, options, sim.EventOptions.default(),
+    ) { _index, _hit =>
+        sim.EventAction.Stop
+    }
+    assert !ignored.stopped && ignored.events == 0u64 && ignored.last_event.is_none()
+}
+
+test "rk853_hybrid2 probes roots at start independently and shares dense builds" {
+    let options: sim.Options = sim.Options { dt0: 1.0, max_steps: 1u64, ..sim.Options.default() }
+    let probe: sim.EventOptions = sim.EventOptions { probe: 1.0e-6, ..sim.EventOptions.default() }
+    let caught = sim.rk853_hybrid2(
+        zero_field, dop853_multi_short, sim.Direction.Rising, dop853_multi_one, sim.Direction.Any,
+        0.0, 0.0, 1.0, options, probe,
+    ) { index, hit =>
+        assert index == 0u64
+        assert near(hit.t, 1.0e-5, 1.0e-9)
+        sim.EventAction.Stop
+    }
+    assert caught.stopped && caught.events == 1u64
+    assert near(caught.t, 1.0e-5, 1.0e-9)
+    // 1 initial call + 12 core calls + one dense probe build; the second event starts nonzero.
+    assert caught.nfev == 16u64
+
+    // Two candidate crossings in one accepted step share a single dense interpolant (+3).
+    let both = sim.rk853_hybrid2(
+        zero_field, dop853_multi_half, sim.Direction.Rising, dop853_multi_fall, sim.Direction.Falling,
+        0.0, 0.0, 1.0, options, sim.EventOptions.default(),
+    ) { index, hit =>
+        assert index == 0u64
+        assert near(hit.t, 0.5, 1.0e-9)
+        sim.EventAction.Stop
+    }
+    assert both.stopped && both.events == 1u64
+    assert both.nfev == 16u64
+    // 1 initial call + 12 core calls + one shared dense build because both events found candidates.
+    assert both.last_event.is_some()
+}
+
+test "rk853_hybrid3 dispatches Reset, Continue and Stop across three events" {
+    let options: sim.Options = sim.Options { dt0: 0.11, dt_max: 0.11, ..sim.Options.default() }
+    let indices: Vec<u64> = []
+    let times: Vec<f64> = []
+    let report = sim.rk853_hybrid3(
+        dop853_multi_one,
+        dop853_multi_state_root, sim.Direction.Rising,
+        dop853_multi_root_4, sim.Direction.Rising,
+        dop853_multi_root_6, sim.Direction.Rising,
+        0.0, 0.0, 1.0, options, sim.EventOptions.default(),
+    ) { index, hit =>
+        indices.push(index)
+        times.push(hit.t)
+        if index == 0u64 {
+            sim.EventAction.Reset(42.0)
+        } else if index == 1u64 {
+            sim.EventAction.Continue
+        } else {
+            sim.EventAction.Stop
+        }
+    }
+    assert report.stopped && report.stop == sim.StopReason.Event
+    assert report.events == 3u64 && indices.len() == 3u64 && times.len() == 3u64
+    assert indices[0u64] == 0u64 && near(times[0u64], 0.2, 1.0e-9)
+    assert indices[1u64] == 1u64 && near(times[1u64], 0.4, 1.0e-9)
+    assert indices[2u64] == 2u64 && near(times[2u64], 0.6, 1.0e-9)
+    assert near(report.t, 0.6, 1.0e-9)
+    assert report.state > 42.3 && report.state < 42.5
+    assert near(report.g, 0.0, 1.0e-9)
+    if report.last_event is .Some(last) {
+        assert last == 2u64
+    } else {
+        assert false
+    }
+}
+
+test "rk853_hybrid2 matches single-event driver and counts shared dense stages" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let event_options: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let single = sim.rk853_hybrid(zero_field, dop853_multi_half, 0.0, 1.0, 1.0, options, event_options) { _hit =>
+        sim.EventAction.Reset(42.0)
+    }
+    let dual = sim.rk853_hybrid2(
+        zero_field, dop853_multi_half, sim.Direction.Rising, dop853_multi_one, sim.Direction.Any,
+        0.0, 1.0, 1.0, options, event_options,
+    ) { index, _hit =>
+        if index == 0u64 { sim.EventAction.Reset(42.0) } else { sim.EventAction.Continue }
+    }
+    assert dual.state == single.state && dual.t == single.t && dual.g == single.g
+    assert dual.steps == single.steps && dual.rejected == single.rejected
+    assert dual.events == single.events && dual.dt_next == single.dt_next
+    assert dual.stopped == single.stopped && dual.exhausted == single.exhausted
+    assert dual.stop == single.stop && dual.nfev == single.nfev
+
+    let calls: u64 = 0
+    let report = sim.rk853_hybrid2(
+        { (_t: f64, _y: f64) -> f64 => { calls += 1; 0.0 } },
+        dop853_multi_half, sim.Direction.Rising,
+        dop853_multi_fall, sim.Direction.Falling,
+        0.0, 1.0, 1.0, options, sim.EventOptions.default(),
+    ) { index, _hit =>
+        if index == 0u64 { sim.EventAction.Continue } else { sim.EventAction.Stop }
+    }
+    assert report.stopped && report.events == 2u64
+    assert near(report.t, 0.7, 1.0e-9)
+    assert calls == report.nfev
+    // Four accepted 0.2 steps: two crossing steps each share one dense build (+3).
+    assert report.steps < 10u64 && report.rejected < 10u64
+    assert report.nfev == 1u64 + 12u64 * (report.steps + report.rejected) + 6u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dop853_multi_run_once() -> f64 {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let a = sim.rk853_hybrid2(
+        zero_field, dop853_multi_half, sim.Direction.Rising, dop853_multi_fall, sim.Direction.Falling,
+        0.0, 1.0, 1.0, options, sim.EventOptions.default(), dop853_multi_stop2,
+    )
+    let b = sim.rk853_hybrid3(
+        zero_field, dop853_multi_half, sim.Direction.Rising,
+        dop853_multi_root_4, sim.Direction.Rising,
+        dop853_multi_root_6, sim.Direction.Rising,
+        0.0, 1.0, 1.0, options, sim.EventOptions.default(), dop853_multi_stop3,
+    )
+    a.t + b.t + a.events.to_f64() + b.events.to_f64()
+}
+
+test "rk853_hybrid2 and rk853_hybrid3 allocate nothing" {
+    assert dop853_multi_run_once() > 0.0
+}

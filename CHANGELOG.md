@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.19.0 - 2026-12-31
+
+### Added
+
+- `rk853_hybrid2` and `rk853_hybrid3`: DOP853 counterparts of the bounded multi-event DOPRI5
+  hybrid drivers, with two or three named event functions, independent per-event `Direction` and
+  root-at-start probe state, callback `(index, EventHit<S>)`, earliest-hit selection with
+  lower-index ties, `HybridReport.last_event`, forward/backward/reset dispatch and `g` semantics
+  matching the DOPRI5 drivers. Lazy `dop853_dense` builds are shared across events on an accepted
+  step (+3 in `nfev` once when any event needs a crossing or probe); rejected attempts never build
+  the interpolant and `Reset` adds one derivative evaluation.
+- 5 new tests in `src/tests/dop853_hybrid_tests.blood` (176 total) covering independent
+  directions/indices, independent probes and shared dense builds, three-event Reset/Continue/Stop
+  dispatch, single-event parity with `rk853_hybrid`, exact shared dense-stage `nfev` accounting
+  and zero-allocation multi-event runs.
+
 ## 0.18.0 - 2026-12-31
 
 ### Added

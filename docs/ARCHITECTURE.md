@@ -17,7 +17,7 @@ src/                   library modules, all in namespace sim
   stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
   events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
-  dop853_hybrid.blood    rk853_hybrid Continue/Stop/Reset callbacks on Dense853
+  dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
   segments.blood         rk45_segments / rk853_segments per-step Dense<S> / Dense853<S> callbacks for buffering/plotting
@@ -127,14 +127,15 @@ controller.
   side; arcs shorter than that probe fraction stop producing hits, and lowering `probe` catches
   shorter arcs. `rk45_hybrid` validates `probe` in its `requires`; terminal event drivers ignore
   it.
-- `rk45_hybrid2` and `rk45_hybrid3` evaluate two or three named event functions per accepted
-  step through `hybrid_candidate` (per-event `Direction`, per-event `g_prev`, independent probe
-  when that event starts on a root). `hybrid_pick2`/`hybrid_pick3` select the earliest qualifying
-  hit in integration order with ties to the lower index; `on_event` receives `(index, EventHit)`,
-  and `HybridReport.last_event` records the most recent fired index. `event_options.direction` is
-  ignored by the multi-event drivers. For more than three events or DOP853, the documented
-  product shape remains: `g = g_a * g_b` with `Direction.Any` and callback dispatch from the hit;
-  direction applies to the product and tangential roots still need a sign change.
+- `rk45_hybrid2`/`rk45_hybrid3` and `rk853_hybrid2`/`rk853_hybrid3` evaluate two or three named
+  event functions per accepted step (per-event `Direction`, per-event `g_prev`, independent probe
+  when that event starts on a root). `hybrid_candidate`/`hybrid_candidate853` compute candidate
+  hits; `hybrid_pick2`/`hybrid_pick3` select the earliest qualifying hit in integration order
+  with ties to the lower index. `on_event` receives `(index, EventHit)`, and
+  `HybridReport.last_event` records the most recent fired index. `event_options.direction` is
+  ignored by the multi-event drivers. For more than three events, the documented product shape
+  remains: `g = g_a * g_b` with `Direction.Any` and callback dispatch from the hit; direction
+  applies to the product and tangential roots still need a sign change.
 - Callbacks are inline closures or named functions; stored closures cannot capture in Blood and
   callbacks cannot fail or be stored by the driver.
 - **DOP853 events** (`locate_event853`, `rk853_event`): same `Direction`/`EventOptions`/
@@ -147,16 +148,17 @@ controller.
   on automatic first step); an interior crossing builds `dop853_dense` (3 extra evaluations) and
   includes them in `nfev` (`+3`). `locate_event853` accepts forward and backward dense steps
   with the same rule as `locate_event`.
-- **DOP853 hybrid** (`dop853_hybrid.blood`): `rk853_hybrid` (single event) reuses
-  `EventAction`/`HybridReport` and the same `Direction`/`EventOptions`/root-at-start-probe/
-  backward/`Reset` contracts as `rk45_hybrid` on `Dense853`. It mirrors the `rk853` loop (`dop853_core`, 12 calls per attempt,
-  PI/I, Hairer first step, signed steps) and matches `rk853` when no crossing occurs. It builds
-  `dop853_dense` lazily: three extra evaluations are added to `nfev` on each accepted step that
-  needs the interpolant (a candidate crossing, or a root-at-start probe), never on rejected
-  attempts. A `Reset` recomputes `k1 = f(t_event, new_state)` (+1 in `nfev`) and reinitialises
-  the PI error history; `Stop`/`Continue` reuse the step's interpolant. A run starting on a root
-  therefore spends one probe's three extra evaluations relative to `rk853_event` on the same
-  path.
+- **DOP853 hybrid** (`dop853_hybrid.blood`): `rk853_hybrid` (single event) and
+  `rk853_hybrid2`/`rk853_hybrid3` (bounded multi-event) reuse `EventAction`/`HybridReport` and
+  the same `Direction`/`EventOptions`/root-at-start-probe/backward/`Reset` contracts as the
+  DOPRI5 drivers on `Dense853`. They mirror the `rk853` loop (`dop853_core`, 12 calls per
+  attempt, PI/I, Hairer first step, signed steps) and match `rk853` when no crossing occurs.
+  They build `dop853_dense` lazily: three extra evaluations are added to `nfev` once on each
+  accepted step that needs the interpolant (any candidate crossing or root-at-start probe,
+  shared across all events on the step), never on rejected attempts. A `Reset` recomputes
+  `k1 = f(t_event, new_state)` (+1 in `nfev`) and reinitialises the PI error history;
+  `Stop`/`Continue` reuse the step's interpolant. A run starting on a root therefore spends one
+  probe's three extra evaluations relative to `rk853_event` on the same path.
 
 ## Requested-time sampling (`rk45_times`)
 

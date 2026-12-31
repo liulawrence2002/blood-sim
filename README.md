@@ -25,7 +25,7 @@ Built and tested with Blood `0.0.28`.
 | `ode.blood` | `euler_step`, `midpoint_step`, `rk4_step` for `y' = f(t, y)` |
 | `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
 | `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853`, `rk853_each`, `rk853_times` |
-| `dop853_hybrid.blood` | `rk853_hybrid` (DOP853 Continue/Stop/Reset callbacks reusing `EventAction<S>`/`HybridReport<S>`) |
+| `dop853_hybrid.blood` | `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3` (DOP853 Continue/Stop/Reset callbacks and bounded multi-event drivers reusing `EventAction<S>`/`HybridReport<S>`) |
 | `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers) |
@@ -279,7 +279,7 @@ let report = sim.rk45_event(
   interpolant (`O(dt^5)` for DOPRI5, `O(dt^8)` for DOP853); rejected attempts do not call
   `event`.
 
-## Hybrid events (`rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `rk853_hybrid`)
+## Hybrid events (`rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3`)
 
 Continue, stop or reset state at crossings, for bouncing balls, impacts and other hybrid systems:
 
@@ -313,24 +313,26 @@ let report = sim.rk45_hybrid(cannon, ground, 0.0, math.DVec2.new(0.0, 10.0), 100
 - Backward runs (`t1 < t0`) are supported: roots are encountered in decreasing time with
   time-based `Direction`, `Continue`/`Stop`/`Reset` behave as in forward runs, and a `Reset`
   step magnitude is capped by the signed remaining interval.
-- **Multiple event functions**: `sim.rk45_hybrid2(f, event_a, direction_a, event_b, direction_b,
-  t0, y0, t1, options, event_options, on_event)` and `sim.rk45_hybrid3(... event_c, direction_c
-  ...)` track each event's own `Direction` and root-at-start probe state. `on_event` receives
-  `(index, EventHit<S>)` with zero-based index; `report.last_event` records the most recent fired
-  index. At most one crossing is delivered per accepted step, the earliest in integration order,
-  with the lower index winning ties. `event_options.direction` is ignored because each event has
-  its own direction. For more than three events or on DOP853, use the scalar product shape:
-  combine `g_a * g_b` with `Direction.Any` and dispatch in the single-event callback from the
-  hit state; direction then applies to the product and tangential roots still need a sign change.
+- **Multiple event functions**: `sim.rk45_hybrid2` / `sim.rk45_hybrid3` and the DOP853 versions
+  `sim.rk853_hybrid2` / `sim.rk853_hybrid3` take two or three named event functions with one
+  `Direction` per event and track each event's own root-at-start probe state. `on_event`
+  receives `(index, EventHit<S>)` with zero-based index; `report.last_event` records the most
+  recent fired index. At most one crossing is delivered per accepted step, the earliest in
+  integration order, with the lower index winning ties. `event_options.direction` is ignored
+  because each event has its own direction. For more than three events, use the scalar product
+  shape: combine `g_a * g_b` with `Direction.Any` and dispatch in the single-event callback from
+  the hit state; direction then applies to the product and tangential roots still need a sign
+  change.
 - **DOP853 hybrid**: `sim.rk853_hybrid(f, event, t0, y0, t1, options, event_options, on_event)`
   provides the same Continue/Stop/Reset callbacks on `Dense853` (forward and backward,
-  configurable `probe`, signed `Reset` cap, zero allocation with a no-op path). It is single-event;
-  use the product shape for several DOP853 events. Without crossings it matches `rk853`. Because
-  the DOP853 driver skips the dense stages normally, a step that needs the degree-7 interpolant
-  (a candidate crossing or a root-at-start probe) adds three evaluations of `f` to `nfev`, and a
-  `Reset` adds one more for the reinitialised derivative; a run starting on a root (for example
-  `g(t0, y0) == 0`) therefore pays one probe's three evaluations more than `rk853_event` for the
-  same path.
+  configurable `probe`, signed `Reset` cap, zero allocation with a no-op path); the `rk853_hybrid2`
+  and `rk853_hybrid3` overloads add bounded multi-event dispatch. Without crossings they match
+  `rk853`. Because the DOP853 driver skips the dense stages normally, an accepted step that needs
+  the degree-7 interpolant (a candidate crossing or a root-at-start probe) builds `dop853_dense`
+  once, adds three evaluations of `f` to `nfev`, and shares that interpolant across all events
+  on the step; a `Reset` adds one more evaluation for the reinitialised derivative. A run
+  starting on a root (for example `g(t0, y0) == 0`) therefore pays one probe's three evaluations
+  more than `rk853_event` for the same path.
 - A non-finite derivative stops the run with `stop = StopReason.NonFinite`; a reset that cannot
   advance time stalls cleanly with `stop = StopReason.Stalled`.
 
@@ -508,8 +510,7 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: multi-event overloads for `rk853_hybrid` (use the product shape or the DOPRI5
-  multi-event drivers), and ROS23 dense output/events.
+- Not shipped yet: ROS23 dense output/events and matrix-free stiff preconditioning/events.
 
 ## Comparison with other ecosystems
 
@@ -534,7 +535,7 @@ push and record.
 | Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
 | Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (particles) | yes (orders 4-7) |
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
-| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; up to 3 independent named events on DOPRI5 | SciPy events, DiffEq callbacks, CVODE rootfinding |
+| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; up to 3 independent named events on both DOPRI5 and DOP853 | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Backward integration | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
@@ -544,9 +545,8 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: DOP853 multi-event overloads, and stiff follow-ups such as
-preconditioning, user Jacobian/JVP hooks, ROS23 dense output/events and higher-order methods
-(`docs/STIFF.md`).
+Next steps, in priority order: stiff follow-ups such as preconditioning, user Jacobian/JVP
+hooks, ROS23 dense output/events and higher-order methods (`docs/STIFF.md`).
 
 ## Examples
 
@@ -562,10 +562,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.18.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.19.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.18.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.19.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -601,7 +601,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
 `segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
-`dop853_hybrid_tests.blood`): 171 tests
+`dop853_hybrid_tests.blood`): 176 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -614,8 +614,9 @@ location and direction filtering on DOPRI5 and DOP853 (including dense-stage `nf
 for DOP853), hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 (bouncing ball,
 Continue/Stop mixes, backward Reset, no-crossing parity, dense-stage and reset `nfev`
 accounting), configurable
-root-at-start probe, two-event product dispatch, and bounded 2/3-event hybrid drivers with
-independent directions and `last_event`, the observer (`rk45_each`, `rk853_each`),
+root-at-start probe, two-event product dispatch, and bounded 2/3-event DOPRI5 and DOP853
+hybrid drivers with independent directions, shared dense-stage accounting and `last_event`, the
+observer (`rk45_each`, `rk853_each`),
 requested-time sampling and its validation (`rk45_times`, `rk853_times` including dense-stage
 `nfev` accounting), dense segments (`rk45_segments` and `rk853_segments`
 forward/backward/contiguity/vector states/exhaustion, DOP853 dense-stage `nfev` accounting),

@@ -26,11 +26,11 @@ pub struct EventOptions {
     /// Bisection iteration cap.
     pub max_iter: u32 = 80
     /// Time fraction at which a step that starts on an event root is probed by the hybrid
-    /// drivers (`rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `rk853_hybrid`) to learn which
-    /// side of the root the state moves to. Must lie in `(0, 1)`; smaller values catch shorter
-    /// arcs from a root at the cost of probing closer to the root's roundoff floor. Ignored by
-    /// terminal event drivers; multi-event drivers use each event's own direction instead of
-    /// `EventOptions.direction`.
+    /// drivers (`rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `rk853_hybrid`, `rk853_hybrid2`,
+    /// `rk853_hybrid3`) to learn which side of the root the state moves to. Must lie in `(0, 1)`;
+    /// smaller values catch shorter arcs from a root at the cost of probing closer to the root's
+    /// roundoff floor. Ignored by terminal event drivers; multi-event drivers use each event's
+    /// own direction instead of `EventOptions.direction`.
     pub probe: f64 = 1.0e-4
 }
 
