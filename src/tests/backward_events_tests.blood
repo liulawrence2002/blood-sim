@@ -75,6 +75,98 @@ test "rk45_event backward suppresses a root at t0" {
     assert report.g == -1.0
 }
 
+test "rk853_event backward selects crossings by time orientation" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.05, ..sim.Options.default() }
+    let falling = sim.rk853_event(zero_field, cos_event, 10.0, 0.0, 0.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    assert falling.found && falling.stop == sim.StopReason.Event
+    assert near(falling.t, 5.0 * std.f64.PI * 0.5, 1.0e-8)
+
+    let rising = sim.rk853_event(zero_field, cos_event, 10.0, 0.0, 0.0, options, sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() })
+    assert rising.found && rising.stop == sim.StopReason.Event
+    assert near(rising.t, 3.0 * std.f64.PI * 0.5, 1.0e-8)
+
+    let any = sim.rk853_event(zero_field, cos_event, 10.0, 0.0, 0.0, options, sim.EventOptions.default())
+    assert any.found
+    assert near(any.t, 5.0 * std.f64.PI * 0.5, 1.0e-8)
+}
+
+test "rk853_event backward matches forward roots and dense-stage counts" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let calls: u64 = 0
+    let backward = sim.rk853_event({ (_t: f64, y: f64) -> f64 => { calls += 1; y } }, { (_t: f64, y: f64) -> f64 => y - 1.2 }, 1.0, std.f64.E, 0.0, options, rising)
+    assert backward.found && backward.stop == sim.StopReason.Event
+    assert near(backward.t, std.f64.ln(1.2), 1.0e-9)
+    assert near(backward.state, 1.2, 1.0e-9)
+    assert calls == backward.nfev
+    assert backward.nfev == 2u64 + 12u64 * (backward.steps + backward.rejected) + 3u64
+
+    let forward = sim.rk853_event(exp_field, { (_t: f64, y: f64) -> f64 => y - 1.2 }, 0.0, 1.0, 1.0, options, rising)
+    assert forward.found && near(forward.t, backward.t, 1.0e-9)
+    assert near(forward.state, backward.state, 1.0e-9)
+
+    let wrong = sim.rk853_event(exp_field, { (_t: f64, y: f64) -> f64 => y - 1.2 }, 1.0, std.f64.E, 0.0, options, sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() })
+    assert !wrong.found && wrong.stop == sim.StopReason.ReachedEnd
+    assert wrong.t == 0.0 && near(wrong.state, 1.0, 1.0e-9)
+}
+
+test "rk853_event counts backward interior and endpoint crossings without extra calls" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let interior_calls: u64 = 0
+    let interior = sim.rk853_event({ (_t: f64, y: f64) -> f64 => { interior_calls += 1; -y } }, dop853_event_half, 1.0, std.f64.exp(-1.0), 0.0, options, falling)
+    assert interior.found && interior.stop == sim.StopReason.Event
+    assert near(interior.t, std.f64.ln(2.0), 1.0e-9)
+    assert near(interior.state, 0.5, 1.0e-9)
+    assert interior_calls == interior.nfev
+    assert interior.nfev == 2u64 + 12u64 * (interior.steps + interior.rejected) + 3u64
+
+    let fixed: sim.Options = sim.Options { dt0: 0.5, dt_max: 0.5, rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let end_calls: u64 = 0
+    let endpoint = sim.rk853_event({ (_t: f64, _y: f64) -> f64 => { end_calls += 1; 0.0 } }, backward_half_time_event, 1.0, 1.0, 0.0, fixed, rising)
+    assert endpoint.found && endpoint.stop == sim.StopReason.Event
+    assert endpoint.t == 0.5 && endpoint.state == 1.0
+    assert endpoint.steps == 1u64 && endpoint.rejected == 0u64
+    assert end_calls == endpoint.nfev && endpoint.nfev == 13u64
+
+    let forward_endpoint = sim.rk853_event(zero_field, backward_half_time_event, 0.0, 1.0, 1.0, fixed, rising)
+    assert forward_endpoint.found && forward_endpoint.t == 0.5
+    assert forward_endpoint.steps == 1u64 && forward_endpoint.nfev == 13u64
+}
+
+test "rk853_event backward suppresses a root at t0" {
+    let report = sim.rk853_event(zero_field, backward_origin_event, 0.0, 0.0, -1.0, sim.Options.default(), sim.EventOptions.default())
+    assert !report.found && !report.exhausted
+    assert report.stop == sim.StopReason.ReachedEnd
+    assert report.t == -1.0 && report.g == -1.0
+
+    let zero = sim.rk853_event(zero_field, backward_origin_event, 0.0, 0.0, 0.0, sim.Options.default(), sim.EventOptions.default())
+    assert !zero.found && !zero.exhausted && zero.steps == 0u64 && zero.nfev == 0u64
+    assert zero.stop == sim.StopReason.ReachedEnd && zero.t == 0.0 && zero.g == 0.0
+}
+
+test "rk853_event backward matches rk853 and handles non-finite inputs" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let calls: u64 = 0
+    let report = sim.rk853_event({ (_t: f64, y: f64) -> f64 => { calls += 1; -y } }, { (_t: f64, _y: f64) -> f64 => 1.0 }, 1.0, std.f64.E, 0.0, options, sim.EventOptions.default())
+    let plain = sim.rk853({ (_t: f64, y: f64) -> f64 => -y }, 1.0, std.f64.E, 0.0, options)
+    assert !report.found && !report.exhausted && report.stop == plain.stop
+    assert report.t == plain.t && report.state == plain.state && report.steps == plain.steps
+    assert report.rejected == plain.rejected && report.dt_next == plain.dt_next
+    assert report.nfev == plain.nfev && calls == report.nfev
+
+    let nan_event_run = sim.rk853_event(exp_field, nan_event, 1.0, std.f64.E, 0.0, sim.Options.default(), sim.EventOptions.default())
+    assert !nan_event_run.found && !nan_event_run.exhausted
+    assert nan_event_run.stop == sim.StopReason.ReachedEnd && nan_event_run.t == 0.0
+
+    let bad = sim.rk853_event(nan_field, cos_event, 1.0, 1.0, 0.0, sim.Options.default(), sim.EventOptions.default())
+    let bad_plain = sim.rk853(nan_field, 1.0, 1.0, 0.0, sim.Options.default())
+    assert !bad.found && bad.exhausted && bad.stop == sim.StopReason.NonFinite
+    assert bad.stop == bad_plain.stop && bad.steps == bad_plain.steps
+    assert bad.rejected == bad_plain.rejected && bad.nfev == bad_plain.nfev
+}
+
 test "rk45_hybrid backward supports Stop, Continue and Reset" {
     let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
     let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
@@ -113,7 +205,8 @@ priv fn backward_events_once() -> f64 {
     let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
     let a = sim.rk45_event(exp_field, { _, y => y - 1.2 }, 1.0, std.f64.E, 0.0, options, rising)
     let b = sim.rk45_hybrid(zero_field, backward_half_time_event, 1.0, 1.0, 0.0, options, rising, backward_continue_event)
-    a.t + b.events.to_f64()
+    let c = sim.rk853_event(exp_field, { _, y => y - 1.2 }, 1.0, std.f64.E, 0.0, options, rising)
+    a.t + b.events.to_f64() + c.t
 }
 
 test "backward event and hybrid runs allocate nothing" {

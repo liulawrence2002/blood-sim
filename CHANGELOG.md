@@ -3,6 +3,18 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.15.0 - 2026-12-30
+
+### Added
+
+- Backward `rk853_event` runs (`t1 < t0`) with the same time-based `Direction`, root-start
+  suppression, endpoint-zero and interior-crossing accounting as forward runs and `rk45_event`;
+  no crossing matches `rk853` in reverse, and non-finite fields/events stop like `rk853`.
+- 5 new tests in `src/tests/backward_events_tests.blood` (158 total) covering backward
+  orientation selection, forward/backward root parity, interior (+3) and endpoint (no dense
+  calls) `nfev` accounting, `t0` suppression, and `rk853`/non-finite parity; the backward
+  zero-allocation budget now includes `rk853_event`.
+
 ## 0.14.0 - 2026-12-30
 
 ### Added

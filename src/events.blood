@@ -301,21 +301,24 @@ pub fn locate_event853<S: Space + Copy>(
     .Some(EventHit { t: hit_t, state, g })
 }
 
-/// Integrate from `t0` to `t1` (forward, `t1 >= t0`) with DOP853, stopping at the first
+/// Integrate from `t0` to `t1` (forward or backward) with DOP853, stopping at the first
 /// qualifying zero crossing of `event(t, y)`.
 ///
 /// Same event contract as `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts do not
 /// call `event`, endpoint signs must bracket the crossing (bound `dt_max` for oscillatory event
 /// functions), and event-time accuracy is limited by the degree-7 `O(dt^8)` dense interpolant.
-/// Without a crossing it matches `rk853` (same controller, first step, `stop` and `nfev`).
-/// A crossing at the accepted step endpoint uses the accepted state with no extra calls; an
-/// interior crossing builds the degree-7 interpolant (three extra evaluations of `f`) and adds
-/// those calls to `nfev`. Forward only. `EventReport.stop` is `Event` on a hit, `ReachedEnd` at
-/// `t1`, or `MaxSteps`/`Stalled`/`NonFinite` on early stops.
+/// `Direction` is with respect to increasing time: for a backward run (`t1 < t0`) the first
+/// qualifying crossing encountered while moving from `t0` toward `t1` is reported, with the same
+/// `Rising`/`Falling` labels a forward run would assign to that root. Without a crossing it
+/// matches `rk853` (same controller, first step, `stop` and `nfev`). A crossing at the accepted
+/// step endpoint (in integration order) uses the accepted state with no extra calls; an interior
+/// crossing builds the degree-7 interpolant (three extra evaluations of `f`) and adds those calls
+/// to `nfev`. `EventReport.stop` is `Event` on a hit, `ReachedEnd` at `t1`, or
+/// `MaxSteps`/`Stalled`/`NonFinite` on early stops.
 ///
 /// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max`, `dt0`, finite positive
-/// `event_options.tol` and positive `max_iter`, with `t1 >= t0`, positive tolerances,
-/// non-negative `dt_max`/`dt0` and `max_steps > 0` (violations trap `requires_violation`).
+/// `event_options.tol` and positive `max_iter`, with positive tolerances, non-negative
+/// `dt_max`/`dt0` and `max_steps > 0` (violations trap `requires_violation`).
 pub fn rk853_event<S: Space + Copy>(
     f: (f64, S) -> S,
     event: (f64, S) -> f64,
@@ -325,13 +328,15 @@ pub fn rk853_event<S: Space + Copy>(
     options: Options,
     event_options: EventOptions,
 ) -> EventReport<S>
-    requires t1 >= t0 && finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
 {
     let span = t1 - t0
     if span == 0.0 {
         let g = event(t1, y0)
         return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
     }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
     let k0 = f(t0, y0)
     let g0 = event(t0, y0)
     let start = first_step(f, t0, y0, t1, k0, options)
@@ -348,15 +353,16 @@ pub fn rk853_event<S: Space + Copy>(
         err_prev: f64 = 0.0,
         nfev: u64 = initial_nfev,
     ) {
-        let left = t1 - t
+        let left = (t1 - t) * sgn
         if left <= 0.0 {
             break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
         }
         if steps + rejected >= options.max_steps {
             break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
         }
-        let last = dt >= left
-        let h = if last { left } else { dt }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
         if h == 0.0 || (!last && t + h == t) {
             break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
         }
@@ -366,10 +372,10 @@ pub fn rk853_event<S: Space + Copy>(
             break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: core.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
         }
         if core.error <= 1.0 {
-            let next_dt = cap_step(core.dt_next, options, 1.0)
+            let next_dt = cap_step(core.dt_next, options, sgn)
             let t_end = if last { t1 } else { t + h }
             let g_end = event(t_end, core.state)
-            if crossed(g_prev, g_end, event_options.direction) {
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
                 if g_end == 0.0 {
                     break EventReport { state: core.state.clone(), t: t_end, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
                 }

@@ -97,9 +97,8 @@ controller.
   control; accepted attempts pass their scaled error forward.
 - **Backward time**: `rk45`, `rk45_each`, `rk853`, `rk853_each`, `rk853_times` and the step
   functions accept negative `dt`; `dt_next` is signed and steering follows the interval
-  direction. `rk45_event`, `rk45_hybrid`, `rk853_hybrid` and the `locate_event` /
-  `locate_event853` dense-step locators support backward steps; only `rk853_event` remains
-  forward-only (`t1 >= t0`).
+  direction. `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid` and the `locate_event` /
+  `locate_event853` dense-step locators all support backward steps.
 
 ## Event and hybrid semantics
 
@@ -133,12 +132,13 @@ controller.
 - **DOP853 events** (`locate_event853`, `rk853_event`): same `Direction`/`EventOptions`/
   `EventHit`/`EventReport` contract on `Dense853`, root found by bisection on `theta` with the
   degree-7 interpolant. `rk853_event` mirrors `rk853` (`dop853_core`, 12 calls per attempt, PI/I,
-  Hairer first step, `StopReason`). Without a crossing `nfev` equals `rk853`. When an accepted
-  step brackets a crossing: a zero exactly at the step endpoint uses the accepted state (no
-  extra calls, `nfev = 2 + 12*(steps+rejected)` on automatic first step); an interior crossing
-  builds `dop853_dense` (3 extra evaluations) and includes them in `nfev` (`+3`).
-  `rk853_event` is forward-only (`t1 >= t0`); `locate_event853` accepts forward and backward
-  dense steps with the same time-based `Direction` rule as `locate_event`.
+  Hairer first step, `StopReason`) and supports forward and backward runs with the same
+  time-based `Direction`/`t0`-suppression contract as `rk45_event`. Without a crossing `nfev`
+  equals `rk853`. When an accepted step brackets a crossing: a zero exactly at the step endpoint
+  in integration order uses the accepted state (no extra calls, `nfev = 2 + 12*(steps+rejected)`
+  on automatic first step); an interior crossing builds `dop853_dense` (3 extra evaluations) and
+  includes them in `nfev` (`+3`). `locate_event853` accepts forward and backward dense steps
+  with the same rule as `locate_event`.
 - **DOP853 hybrid** (`dop853_hybrid.blood`): `rk853_hybrid` reuses `EventAction`/`HybridReport`
   and the same `Direction`/`EventOptions`/root-at-start-probe/backward/`Reset` contracts as
   `rk45_hybrid` on `Dense853`. It mirrors the `rk853` loop (`dop853_core`, 12 calls per attempt,

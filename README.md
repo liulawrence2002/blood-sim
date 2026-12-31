@@ -245,7 +245,7 @@ let report = sim.rk45_event(
 
 - `Direction`: `Any`, `Rising` (negative to positive as time increases), `Falling` (positive to
   negative as time increases). The meaning does not depend on the integration direction: a
-  backward run (`t1 < t0`) of `rk45_event` or `rk45_hybrid` encounters roots in decreasing time
+  backward run (`t1 < t0`) of the event and hybrid drivers encounters roots in decreasing time
   order but classifies each root with the same time orientation a forward run would use.
 - `EventOptions`: `direction = Any`, `tol = 1e-12` (absolute time width of the bisection bracket,
   not a bound on event-time error), `max_iter = 80`, `probe = 1e-4` (root-at-start probe fraction
@@ -258,14 +258,15 @@ let report = sim.rk45_event(
   qualifying zero inside one `Dense` step (`EventHit { t, state, g }`). It works for forward and
   backward dense steps with time-based direction; a zero at the step start is excluded and a
   zero at the step end is included.
-- `rk45_event` supports backward runs (`t1 < t0`): the first qualifying crossing encountered in
-  integration order is reported, `t0` zeros stay suppressed, and no crossing matches `rk45` in
-  reverse. `rk853_event` is forward-only (`t1 >= t0`).
+- `rk45_event` and `rk853_event` support backward runs (`t1 < t0`): the first qualifying
+  crossing encountered in integration order is reported, `t0` zeros stay suppressed, and no
+  crossing matches `rk45`/`rk853` in reverse.
 - **DOP853 events**: `sim.rk853_event(f, event, t0, y0, t1, options, event_options)` mirrors
-  `rk45_event` with DOP853, and `sim.locate_event853(dense, event, t, dt, event_options)` works
-  on `Dense853` (forward and backward dense steps). Accuracy is limited by the degree-7
-  `O(dt^8)` interpolant; without a crossing the run matches `rk853` (same `nfev`). A zero exactly
-  at an accepted step endpoint uses the accepted state with no extra calls; an interior crossing
+  `rk45_event` with DOP853 (forward and backward), and
+  `sim.locate_event853(dense, event, t, dt, event_options)` works on `Dense853` (forward and
+  backward dense steps). Accuracy is limited by the degree-7 `O(dt^8)` interpolant; without a
+  crossing the run matches `rk853` (same `nfev`). A zero exactly at an accepted step endpoint
+  (in integration order) uses the accepted state with no extra calls; an interior crossing
   builds the interpolant (three extra evaluations of `f`) and includes them in `report.nfev`.
 - Limitations: zeros at `t0` are not reported (`g(t0, y0) == 0` is suppressed); crossings are
   detected from endpoint signs, so an even number of roots inside one step can be missed (bound
@@ -486,9 +487,9 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: backward runs for `rk853_event`, DOP853 dense segments (use `rk45_segments`
-  for DOPRI5, or `rk853_each`/`rk853_times`), a first-class multi-event hybrid driver, and ROS23
-  dense output/events.
+- Not shipped yet: DOP853 dense segments (use `rk45_segments` for DOPRI5, or
+  `rk853_each`/`rk853_times`), a first-class multi-event hybrid driver, and ROS23 dense
+  output/events.
 
 ## Comparison with other ecosystems
 
@@ -515,7 +516,7 @@ push and record.
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
 | Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
-| Backward integration | yes (`rk45`, `rk853`, `rk45_each`, `rk45_times`, `rk45_event`, `rk45_hybrid`; `rk853_event` forward-only) | yes |
+| Backward integration | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
 | Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times` (`t_eval`-style dense sampling), `rk45_segments`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
@@ -523,9 +524,8 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: backward runs for `rk853_event`, DOP853 dense segments, a
-first-class multi-event hybrid API, and higher-order or precision-aware stiff follow-ups
-(`docs/STIFF.md`).
+Next steps, in priority order: DOP853 dense segments, a first-class multi-event hybrid API,
+and higher-order or precision-aware stiff follow-ups (`docs/STIFF.md`).
 
 ## Examples
 
@@ -541,10 +541,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.14.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.15.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.14.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.15.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -579,7 +579,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
-`segments_tests.blood`, `hybrid_robustness_tests.blood`, `dop853_hybrid_tests.blood`): 153 tests
+`segments_tests.blood`, `hybrid_robustness_tests.blood`, `dop853_hybrid_tests.blood`): 158 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent

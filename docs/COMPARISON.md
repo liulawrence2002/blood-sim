@@ -21,7 +21,7 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
 | Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 and DOP853 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
 | Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`, `rk45_segments`, `locate_event`/`locate_event853` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
-| Backward time | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`, `rk45_hybrid`, `rk853_hybrid`; `rk853_event` forward-only) | yes | yes | yes | yes | yes |
+| Backward time | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid`) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
 | Symplectic mechanics | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | - | - | symplectic Euler, RKN | symplectic methods | ARKODE `SPRKStep` |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, allocation-free) | - | - | - | separate `NBodySimulator` | - |
