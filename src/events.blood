@@ -396,3 +396,242 @@ pub fn rk853_event<S: Space + Copy>(
         continue(t, y, core.dt_next, steps, rejected + 1, k1, g_prev, 0.0, used)
     }
 }
+
+/// Locate the first qualifying zero of `event(t, dense.eval(theta))` in one ROS23 dense step.
+///
+/// Same contract as `locate_event` (DOPRI5) and `locate_event853` (DOP853): `t` is the step
+/// start, `dt` its signed width (negative for a backward step), `Direction` is with respect to
+/// increasing time (for a backward step the start is the later time and the end the earlier
+/// time), a zero at the step start is excluded and a zero at its end included, the bracket is
+/// refined by bisection on `theta` until its time width is at most `event_options.tol` or
+/// `event_options.max_iter` iterations run, and an endpoint pair that does not bracket a
+/// qualifying crossing returns `None`. `dt` must be finite and nonzero, `t` finite,
+/// `event_options.tol` finite and positive, and `event_options.max_iter` positive (violations
+/// trap `requires_violation`).
+pub fn locate_event_ros23<S: Space + Copy>(
+    dense: Ros23Dense<S>,
+    event: (f64, S) -> f64,
+    t: f64,
+    dt: f64,
+    event_options: EventOptions,
+) -> Option<EventHit<S>>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let forward = dt > 0.0
+    let g0 = event(t, dense.eval(0.0))
+    let g1 = event(t + dt, dense.eval(1.0))
+    if !crossed_step(g0, g1, event_options.direction, forward) {
+        return .None
+    }
+    if g1 == 0.0 {
+        let state = dense.eval(1.0)
+        return .Some(EventHit { t: t + dt, state, g: g1 })
+    }
+    let theta = loop (
+        i: u32 = 0u32,
+        lo: f64 = 0.0,
+        hi: f64 = 1.0,
+        glo: f64 = g0,
+    ) {
+        if i >= event_options.max_iter || (hi - lo) * std.f64.abs(dt) <= event_options.tol {
+            break 0.5 * (lo + hi)
+        }
+        let mid = 0.5 * (lo + hi)
+        if mid <= lo || mid >= hi {
+            break mid
+        }
+        let gm = event(t + mid * dt, dense.eval(mid))
+        if gm == 0.0 {
+            break mid
+        }
+        if crossed_step(glo, gm, event_options.direction, forward) {
+            continue(i + 1u32, lo, mid, glo)
+        }
+        continue(i + 1u32, mid, hi, gm)
+    }
+    let state = dense.eval(theta)
+    let hit_t = t + theta * dt
+    let g = event(hit_t, state)
+    .Some(EventHit { t: hit_t, state, g })
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with ROS23 (direct factor path), stopping
+/// at the first qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract as `rk45_event`: `g(t0, y0) == 0` is suppressed, rejected attempts and
+/// failed factors do not test `event`, endpoint signs must bracket the crossing (bound
+/// `dt_max` for oscillatory event functions), `Direction` is with respect to increasing time
+/// (backward runs report the first qualifying crossing encountered while moving from `t0` to
+/// `t1` with the same `Rising`/`Falling` labels), and event-time accuracy is limited by the
+/// cubic Hermite `O(dt^4)` dense interpolant. Without a crossing it matches `ros23` (same
+/// controller, first step, `stop` and exact `nfev`); `Ros23Dense` is built from endpoint states
+/// and derivatives already computed by each attempt, so locating an interior crossing costs no
+/// extra field evaluations. `EventReport.stop` is `Event` on a hit, `ReachedEnd` at `t1`, or
+/// `MaxSteps`/`Stalled`/`NonFinite` on early stops. A zero-length interval evaluates `event` at
+/// `(t1, y0)` and returns `y0` with `nfev = 0`.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max`, `dt0`, finite positive
+/// `event_options.tol` and positive `max_iter`, with positive tolerances, non-negative
+/// `dt_max`/`dt0` and `max_steps > 0` (violations trap `requires_violation`).
+pub fn ros23_event<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = ros23_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish(y, yn, f0, f2, err, h, options, err_prev)
+        } else {
+            ros23_failed(h)
+        }
+        if ok && !std.f64.is_finite(attempt.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if ok && attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let hit = locate_event_ros23(attempt.dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+            }
+            if last {
+                break EventReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with ROS23 (matrix-free BiCGSTAB path),
+/// stopping at the first qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract and dense-output accuracy as `ros23_event`: `g(t0, y0) == 0` is
+/// suppressed, rejected attempts and failed factors do not test `event`, `Direction` is with
+/// respect to increasing time, crossing location uses `locate_event_ros23` on `Ros23Dense` with
+/// no extra field evaluations, and an endpoint root uses the accepted state. Without a crossing
+/// it matches `ros23_jf` (same controllers, first step, `stop` and exact `nfev`, counting every
+/// Krylov field evaluation); with a hit it stops at the dense event state with `stop = Event`,
+/// `found = true` and `exhausted = false`. Requires the same preconditions as `ros23_event`
+/// (violations trap `requires_violation`).
+pub fn ros23_jf_event<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = ros23_jf_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish(y, yn, f0, f2, err, h, options, err_prev)
+        } else {
+            ros23_failed(h)
+        }
+        if ok && !std.f64.is_finite(attempt.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if ok && attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let hit = locate_event_ros23(attempt.dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+            }
+            if last {
+                break EventReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, 0.0, used)
+    }
+}

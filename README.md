@@ -27,7 +27,7 @@ Built and tested with Blood `0.0.28`.
 | `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853`, `rk853_each`, `rk853_times` |
 | `dop853_hybrid.blood` | `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3` (DOP853 Continue/Stop/Reset callbacks and bounded multi-event drivers reusing `EventAction<S>`/`HybridReport<S>`) |
 | `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Dense<S>`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_each`, `ros23_times`, `ros23_jf_step`, `ros23_jf`, `ros23_jf_each`, `ros23_jf_times` |
-| `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event` |
+| `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event`, `locate_event_ros23`, `ros23_event`, `ros23_jf_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
@@ -244,6 +244,13 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   are never reported, and an early stop reports only accepted steps before it. A no-op observer
   matches `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`; a zero-length
   interval calls `on_step(t0, y0)` once with `nfev = 0`.
+- Terminal events: `ros23_event` (direct) and `ros23_jf_event` (matrix-free) stop at the first
+  qualifying zero of `event(t, y)` using the shared `Direction`, `EventOptions` and
+  `EventReport` contract of `rk45_event`/`rk853_event`. `g(t0, y0) == 0` is suppressed, endpoint
+  roots use the accepted state, interior crossings are located by `locate_event_ros23` on the
+  cubic Hermite `Ros23Dense` interpolant (no extra field calls; event-time accuracy `O(dt^4)`),
+  and forward/backward runs use time-based directions. Without a crossing the report matches
+  `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`.
 - Forward and backward time, zero span, `dt0`/`dt_max` and FSAL reuse work as in `rk45`.
 - Stop reasons: `ReachedEnd`, `MaxSteps`, `Stalled` (a singular or non-finite factor shrinks the
   step until it stalls) and `NonFinite` (non-finite stage/error with a valid factor).
@@ -253,9 +260,9 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   custom `InnerProduct.jvp` hooks can supply analytic Jacobian products and
   `InnerProduct.precondition`/`apply_preconditioner` hooks can supply right preconditioners;
   built-in vector states get the full shifted-system inverse as a preconditioner while scalars
-  use identity. Adaptive preconditioners for larger/custom states, ROS23 terminal event drivers,
-  and higher-order stiff methods are future work. See [docs/STIFF.md](docs/STIFF.md) for method
-  notes, measured tables and references.
+  use identity. Adaptive preconditioners for larger/custom states and higher-order stiff
+  methods are future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables
+  and references.
 
 ## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
 
@@ -534,12 +541,13 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
   range or out of order for the integration direction. `nbody_accel`/`nbody_step`/`nbody_energy`
   require finite non-negative `g` and `softening`; `nbody_accel` requires `i < bodies.len()`.
 - `ros23`, `ros23_jf`, `ros23_step`, `ros23_jf_step`, `ros23_each`, `ros23_jf_each`,
-  `ros23_times` and `ros23_jf_times` require the same preconditions as the `rk45` family;
-  `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or non-finite
-  factor, so the driver can shrink and retry. `ros23_times`/`ros23_jf_times` fail with
-  `std.Malformed { at }` on out-of-range or misordered requested times.
-- Not shipped yet: ROS23 terminal event drivers, adaptive matrix-free stiff preconditioners, and
-  higher-order stiff methods.
+  `ros23_event`, `ros23_jf_event`, `ros23_times` and `ros23_jf_times` require the same
+  preconditions as the `rk45` family; `Implicit.factor` returns `(None, calls)` instead of
+  trapping on a singular or non-finite factor, so the driver can shrink and retry.
+  `ros23_times`/`ros23_jf_times` fail with `std.Malformed { at }` on out-of-range or misordered
+  requested times; `ros23_event`/`ros23_jf_event` require finite positive `event_options.tol`
+  and positive `max_iter`.
+- Not shipped yet: adaptive matrix-free stiff preconditioners and higher-order stiff methods.
 
 ## Comparison with other ecosystems
 
@@ -564,18 +572,18 @@ push and record.
 | Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
 | Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (ROS23 steps and particles) | yes (orders 4-7) |
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
-| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; up to 3 independent named events on both DOPRI5 and DOP853 | SciPy events, DiffEq callbacks, CVODE rootfinding |
+| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; terminal events on ROS23 dense output (direct and matrix-free); up to 3 independent named events on both DOPRI5 and DOP853 | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Backward integration | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
-| Output / observer | `rk45_each`/`rk853_each`/`ros23_each`/`ros23_jf_each`, `rk45_times`/`rk853_times`/`ros23_times`/`ros23_jf_times` (`t_eval`-style dense sampling), `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
+| Output / observer | `rk45_each`/`rk853_each`/`ros23_each`/`ros23_jf_each`, `rk45_times`/`rk853_times`/`ros23_times`/`ros23_jf_times` (`t_eval`-style dense sampling), `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853`/`locate_event_ros23` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, pairwise) | not in SciPy/Rust `ode_solvers`; DiffEq has `NBodySimulator` |
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: stiff follow-ups such as ROS23 event drivers, adaptive
-preconditioners and higher-order methods (`docs/STIFF.md`).
+Next steps, in priority order: stiff follow-ups such as adaptive preconditioners and
+higher-order methods (`docs/STIFF.md`).
 
 ## Examples
 
@@ -591,10 +599,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.26.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.27.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.26.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.27.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -630,7 +638,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
 `segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
-`dop853_hybrid_tests.blood`): 191 tests
+`dop853_hybrid_tests.blood`): 195 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -652,9 +660,9 @@ forward/backward/contiguity/vector states/exhaustion, DOP853 dense-stage `nfev` 
 N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
 linear/nonlinear/L-stable/Prothero-Robinson/particle cases plus single-precision direct and
 precision-aware matrix-free paths, custom `jvp` and preconditioner hooks, ROS23 cubic Hermite
-dense output with exact `nfev` and stop reasons, ROS23 requested-time sampling and accepted-step
-observers on both direct and matrix-free paths (forward/backward, duplicates, validation,
-exhaustion, particle states, rejected-attempt suppression),
+dense output with exact `nfev` and stop reasons, ROS23 requested-time sampling, accepted-step
+observers and terminal events on both direct and matrix-free paths (forward/backward, duplicates,
+validation, exhaustion, particle states, rejected-attempt suppression, endpoint/t0 roots),
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
 interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`;
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) records a reference baseline, the machine used and the

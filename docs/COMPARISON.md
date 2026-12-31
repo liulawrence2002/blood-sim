@@ -5,7 +5,7 @@
 output, root finding and diagnostics. It additionally owns a small symplectic particle layer and
 runs under Blood's `Space` trait with no allocation.
 
-## Feature matrix (sim v0.26.0; other libraries checked 2026-12-30)
+## Feature matrix (sim v0.27.0; other libraries checked 2026-12-30)
 
 Compared versions: SciPy 1.18.1 (`solve_ivp`), Rust `ode_solvers` 0.6.3, Boost.Odeint as shipped
 in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKODE).
@@ -19,8 +19,8 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 | Controller | PI (default) or I, Hairer-style initial step, `dt0` override | I-controller + initial-step heuristic | PI (`beta` default 0.04), auto `h` | controlled RK steppers | adaptive controllers | pluggable `SUNAdaptController` |
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite ROS23 steps and particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dopri853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
-| Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 and DOP853, with up to three independent named events on both | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
-| Output / observer | `rk45_each`/`rk853_each`/`ros23_each`/`ros23_jf_each`, `rk45_times`/`rk853_times`/`ros23_times`/`ros23_jf_times`, `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
+| Events / root finding | terminal events on DOPRI5, DOP853 and ROS23 dense output (direct and matrix-free); hybrid Continue/Stop/Reset on DOPRI5 and DOP853, with up to three independent named events on both | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
+| Output / observer | `rk45_each`/`rk853_each`/`ros23_each`/`ros23_jf_each`, `rk45_times`/`rk853_times`/`ros23_times`/`ros23_jf_times`, `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853`/`locate_event_ros23` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
 | Backward time | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid`) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
 | Symplectic mechanics | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | - | - | symplectic Euler, RKN | symplectic methods | ARKODE `SPRKStep` |

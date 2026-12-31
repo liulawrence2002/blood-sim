@@ -15,7 +15,7 @@ src/                   library modules, all in namespace sim
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output, observers, requested-time sampling
-  events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
+  events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 / ros23_event / ros23_jf_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
@@ -243,10 +243,16 @@ times use the endpoints, interior samples cost no extra field evaluations, and a
 leaves later times unsampled. `ros23_each`/`ros23_jf_each` mirror the same drivers while calling
 `on_step(t, y)` at `t0` and after each accepted step; rejected attempts and failed factors are
 never reported, early stops report only accepted steps, zero span calls the observer once with
-`nfev = 0`, and a no-op observer matches the plain driver's report. `docs/STIFF.md` records
-method notes, measured tables and limits (ROS23 dense output, requested-time sampling and
-accepted-step observers exist; terminal event drivers and adaptive preconditioners are future
-work).
+`nfev = 0`, and a no-op observer matches the plain driver's report. `ros23_event`/`ros23_jf_event`
+run the same loops and stop at the first qualifying zero of `event(t, y)` with the shared
+`Direction`/`EventOptions`/`EventReport` contract: `t0` roots are suppressed, rejected attempts
+and failed factors do not call `event`, endpoint roots use the accepted state, interior
+crossings are bisected by `locate_event_ros23` on `Ros23Dense` with no extra field calls
+(`O(dt^4)` event-time accuracy), backward runs use time-based directions, and no-crossing runs
+match `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`. `docs/STIFF.md`
+records method notes, measured tables and limits (ROS23 dense output, requested-time sampling,
+accepted-step observers and terminal events exist; adaptive preconditioners and higher-order
+methods are future work).
 
 ## Benchmarks
 

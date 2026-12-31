@@ -1223,3 +1223,101 @@ test "stiff_ros23 observers allocate nothing" {
     let v = stiff_each_once()
     assert v > 0.0 && std.f64.is_finite(v)
 }
+
+priv fn stiff_line(t: f64, y: f64) -> f64 { -1.0 }
+priv fn stiff_y_event(t: f64, y: f64) -> f64 { y }
+priv fn stiff_particle_half(t: f64, p: sim.Particle<math.DVec2>) -> f64 { p.pos.x - 0.5 }
+
+test "stiff_ros23_event finds a linear root forward and backward" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.5, ..sim.Options.default() }
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+
+    let fwd = sim.ros23_event(stiff_line, stiff_y_event, 0.0, 1.0, 2.0, options, falling)
+    assert fwd.found && !fwd.exhausted && fwd.stop == sim.StopReason.Event
+    assert near(fwd.t, 1.0, 1.0e-12)
+    assert near(fwd.state, 0.0, 1.0e-12)
+    assert near(fwd.g, 0.0, 1.0e-12)
+    assert fwd.t < 2.0
+
+    let missed = sim.ros23_event(stiff_line, stiff_y_event, 0.0, 1.0, 2.0, options, rising)
+    assert !missed.found && !missed.exhausted && missed.stop == sim.StopReason.ReachedEnd
+    assert missed.t == 2.0 && near(missed.state, -1.0, 1.0e-12) && near(missed.g, -1.0, 1.0e-12)
+
+    let back = sim.ros23_event(stiff_line, stiff_y_event, 2.0, -1.0, 0.0, options, falling)
+    assert back.found && !back.exhausted && back.stop == sim.StopReason.Event
+    assert near(back.t, 1.0, 1.0e-12)
+    assert near(back.state, 0.0, 1.0e-12)
+    assert near(back.g, 0.0, 1.0e-12)
+
+    let back_missed = sim.ros23_event(stiff_line, stiff_y_event, 2.0, -1.0, 0.0, options, rising)
+    assert !back_missed.found && back_missed.t == 0.0
+    assert near(back_missed.state, 1.0, 1.0e-12) && near(back_missed.g, 1.0, 1.0e-12)
+}
+
+test "stiff_ros23_event handles endpoint roots, t0 suppression, zero spans and no-crossing parity" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.5, ..sim.Options.default() }
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let any: sim.EventOptions = sim.EventOptions.default()
+
+    let endpoint = sim.ros23_event(stiff_line, stiff_y_event, 0.0, 1.0, 1.0, options, falling)
+    assert endpoint.found && endpoint.stop == sim.StopReason.Event
+    assert endpoint.t == 1.0 && near(endpoint.state, 0.0, 1.0e-12) && near(endpoint.g, 0.0, 1.0e-12)
+
+    let start_root = sim.ros23_event(stiff_line, stiff_y_event, 0.0, 0.0, 2.0, options, any)
+    assert !start_root.found && start_root.stop == sim.StopReason.ReachedEnd
+    assert start_root.t == 2.0 && start_root.steps > 0u64 && near(start_root.g, -2.0, 1.0e-12)
+
+    let zero = sim.ros23_event(stiff_line, stiff_y_event, 2.0, 7.0, 2.0, options, any)
+    assert !zero.found && !zero.exhausted && zero.stop == sim.StopReason.ReachedEnd
+    assert zero.state == 7.0 && zero.t == 2.0 && zero.g == 7.0
+    assert zero.steps == 0u64 && zero.nfev == 0u64
+    let zero_jf = sim.ros23_jf_event(stiff_line, stiff_y_event, 2.0, 7.0, 2.0, options, any)
+    assert !zero_jf.found && zero_jf.state == 7.0 && zero_jf.steps == 0u64 && zero_jf.nfev == 0u64
+
+    let plain = sim.ros23(stiff_forced, 0.0, 1.0, 1.0, options)
+    let missed = sim.ros23_event(stiff_forced, { _, y => y + 100.0 }, 0.0, 1.0, 1.0, options, any)
+    assert !missed.found && missed.stop == sim.StopReason.ReachedEnd
+    assert missed.steps == plain.steps && missed.rejected == plain.rejected
+    assert missed.nfev == plain.nfev && missed.state == plain.state
+    assert near(missed.g, missed.state + 100.0, 1.0e-15)
+
+    let plain_jf = sim.ros23_jf(stiff_forced, 0.0, 1.0, 1.0, options)
+    let missed_jf = sim.ros23_jf_event(stiff_forced, { _, y => y + 100.0 }, 0.0, 1.0, 1.0, options, any)
+    assert !missed_jf.found && missed_jf.steps == plain_jf.steps
+    assert missed_jf.rejected == plain_jf.rejected && missed_jf.nfev == plain_jf.nfev
+    assert missed_jf.state == plain_jf.state
+}
+
+test "stiff_ros23_jf_event finds a particle crossing and a matrix-free scalar root" {
+    let popts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-6, max_steps: 2000u64, ..sim.Options.default() }
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.ZERO)
+    let hit = sim.ros23_jf_event(stiff_damped_particle, stiff_particle_half, 0.0, p0, 100.0, popts, falling)
+    assert hit.found && !hit.exhausted && hit.stop == sim.StopReason.Event
+    assert hit.t > 50.0 && hit.t < 100.0
+    assert near(hit.state.pos.x, 0.5, 1.0e-3)
+    assert near(hit.g, 0.0, 1.0e-3)
+    assert hit.nfev > 0u64
+
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.25, ..sim.Options.default() }
+    let jf = sim.ros23_jf_event(stiff_line, stiff_y_event, 0.0, 1.0, 2.0, opts, falling)
+    assert jf.found && jf.stop == sim.StopReason.Event
+    assert near(jf.t, 1.0, 1.0e-5)
+    assert near(jf.state, 0.0, 1.0e-5)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_event_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, ..sim.Options.default() }
+    let ev = sim.EventOptions.default()
+    let a = sim.ros23_event(stiff_line, stiff_y_event, 0.0, 1.0, 2.0, opts, ev).t
+    let b = sim.ros23_jf_event(stiff_line, stiff_y_event, 0.0, 1.0, 2.0, opts, ev).t
+    let c = sim.ros23_event(stiff_forced, { _, y => y + 100.0 }, 0.0, 1.0, 1.0, opts, ev).t
+    a + b + c
+}
+
+test "stiff_ros23 event drivers allocate nothing" {
+    let v = stiff_event_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

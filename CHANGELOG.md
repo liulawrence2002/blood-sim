@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.27.0 - 2026-12-31
+
+### Added
+
+- ROS23 terminal events: `locate_event_ros23`, `ros23_event` (direct factor path) and
+  `ros23_jf_event` (matrix-free BiCGSTAB path) in `src/events.blood`. Both drivers use the
+  shared `Direction`/`EventOptions`/`EventReport` contract of `rk45_event`/`rk853_event`:
+  `g(t0, y0) == 0` is suppressed, rejected attempts and failed factors do not test `event`,
+  endpoint roots use the accepted state, interior crossings are bisected on the cubic Hermite
+  `Ros23Dense` interpolant with no extra field calls (`O(dt^4)` event-time accuracy), backward
+  runs use time-based directions, and no-crossing runs match `ros23`/`ros23_jf` in `steps`,
+  `rejected`, `nfev`, `stop` and `state`.
+- 4 new tests in `src/tests/stiff_tests.blood` (195 total) covering forward/backward linear
+  roots, direction selection, endpoint and `t0` suppression, zero spans, no-crossing parity for
+  both drivers, a matrix-free particle crossing, a matrix-free scalar root and zero allocation.
+
 ## 0.26.0 - 2026-12-31
 
 ### Added

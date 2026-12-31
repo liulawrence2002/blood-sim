@@ -34,14 +34,15 @@
 | 0.24.0 | ROS23 cubic Hermite dense output (`Ros23Dense<S>`, `Ros23Step.dense`) for direct and matrix-free steps with forward/backward linear and nonlinear tests |
 | 0.25.0 | ROS23 requested-time sampling (`ros23_times`, `ros23_jf_times`) from cubic Hermite dense output with validation, duplicates, backward/exhaustion/particle tests and zero-allocation budgets |
 | 0.26.0 | ROS23 accepted-step observers (`ros23_each`, `ros23_jf_each`) for direct and matrix-free drivers with forward/backward trajectory, rejected-attempt, zero-span, exhaustion and zero-allocation tests |
+| 0.27.0 | ROS23 terminal events (`ros23_event`, `ros23_jf_event`, `locate_event_ros23`) on cubic Hermite dense output with forward/backward, endpoint/t0 suppression, no-crossing parity, particle and zero-allocation tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** ROS23 terminal event drivers, adaptive matrix-free preconditioners for
-   larger/custom states, and higher-order stiff methods (Radau/Rodas) later.
+1. **Stiff follow-ups.** Adaptive matrix-free preconditioners for larger/custom states and
+   higher-order stiff methods (Radau/Rodas) later.
 
 ## Non-goals for now
 
