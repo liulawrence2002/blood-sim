@@ -12,6 +12,7 @@ pub trait InnerProduct {
     fn dot(a: Self, b: Self) -> f64
     fn krylov_tolerance() -> f64 { 1.0e-10 }
     fn fd_relative() -> f64 { 1.4901161193847656e-08 }
+    fn jvp(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, dt: f64, v: Self) -> (Self, u64)
 }
 ```
 Implemented for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` and
@@ -19,7 +20,10 @@ Implemented for `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec
 inner BiCGSTAB residual tolerance (default `1e-10`; overridden to `1e-5` for `f32`, `Vec2`,
 `Vec3`) and `fd_relative()` is the matrix-free finite-difference perturbation (default
 `sqrt(f64 eps)`; overridden to `sqrt(f32 eps)` for single precision). `Particle<S>` delegates
-both hints to `S`; custom single-precision states can override them.
+both hints to `S`; custom single-precision states can override them. `jvp` is the Jacobian-vector
+product hook `(J v, calls)` used by matrix-free ROS23; built-in states call the public
+`finite_difference_jvp` helper, and custom states can implement an analytic product (returning
+the number of field calls made so `nfev` stays exact) or call the helper directly.
 
 ```blood
 pub trait Implicit<M> {
@@ -105,7 +109,9 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 - Matrix-free BiCGSTAB uses `InnerProduct.krylov_tolerance()` and `InnerProduct.fd_relative()`;
   built-ins choose double- or single-precision values, and custom states can override both.
   Preconditioning remains future work.
-- Jacobians are forward differences; a user-supplied Jacobian/product would save evaluations.
+- Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
+  states can override `InnerProduct.jvp` with an analytic product or call the public
+  `finite_difference_jvp` helper.
 - No dense output, events, observers or requested-time sampling for ROS23 yet.
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
 

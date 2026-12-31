@@ -3,6 +3,17 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.20.0 - 2026-12-31
+
+### Added
+
+- `InnerProduct.jvp` hook for matrix-free ROS23 Jacobian-vector products. Built-in states use
+  the public `finite_difference_jvp` helper; custom `InnerProduct` implementations can override
+  `jvp` with an analytic product and return the field-call count so `report.nfev` stays exact.
+- 1 new test in `src/tests/stiff_tests.blood` (177 total) covering the default finite-difference
+  JVP helper, zero-vector short circuit, and a custom state with analytic JVP showing reduced
+  exact `nfev` and correct ODE result.
+
 ## 0.19.0 - 2026-12-31
 
 ### Added

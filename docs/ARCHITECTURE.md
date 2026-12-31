@@ -48,7 +48,7 @@ does not change public paths. Tests live under `src/tests/` because the package 
 | `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `last_event`, `stopped`). |
 | `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
 | `Body<S>` | `{mass, particle}` for `nbody_accel`, `nbody_step`, `nbody_energy`. |
-| `InnerProduct` / `Implicit<M>` | Stiff-solver traits: `dot(a, b)` plus precision hints `krylov_tolerance()`/`fd_relative()` for matrix-free Krylov solves; `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor. |
+| `InnerProduct` / `Implicit<M>` | Stiff-solver traits: `dot(a, b)`, precision hints `krylov_tolerance()`/`fd_relative()` and the `jvp` Jacobian-vector hook for matrix-free Krylov solves (`finite_difference_jvp` helper); `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor. |
 | `Ros23Step<S>` | Stiff attempt: `{ state, error, dt_next }`; `error <= 1.0` accepts. |
 
 ## Shared internal helpers
@@ -217,14 +217,15 @@ finite non-negative values, and `nbody_accel` requires `i < bodies.len()`.
 
 ## Stiff solver (`stiff.blood`)
 
-`InnerProduct` adds `dot` plus `krylov_tolerance()`/`fd_relative()` to `Space` for matrix-free
-Krylov operations; `Implicit<M>` factors and solves the shifted system `W = I - a J` (one factor
-reused by all three ROS23 stages; built-in for `f64`, `f32`, `DVec2`, `DVec3`, `Vec2`, `Vec3`,
-with FD Jacobian columns using `sqrt(f64 eps)` or `sqrt(f32 eps)` per precision).
-`ros23`/`ros23_step` use the direct factor; `ros23_jf`/`ros23_jf_step` use BiCGSTAB with FD
-Jacobian-vector products for any `InnerProduct` state, taking the inner residual tolerance and
-FD relative step from the trait (`1e-10`/`sqrt(f64 eps)` defaults, single-precision overrides
-for `f32`/`Vec2`/`Vec3`, delegated by `Particle<S>`). Both advance with the L-stable second-order formula and estimate error by
+`InnerProduct` adds `dot`, `krylov_tolerance()`/`fd_relative()` and the `jvp` hook to `Space` for
+matrix-free Krylov operations; `Implicit<M>` factors and solves the shifted system `W = I - a J`
+(one factor reused by all three ROS23 stages; built-in for `f64`, `f32`, `DVec2`, `DVec3`,
+`Vec2`, `Vec3`, with FD Jacobian columns using `sqrt(f64 eps)` or `sqrt(f32 eps)` per precision).
+`ros23`/`ros23_step` use the direct factor; `ros23_jf`/`ros23_jf_step` use BiCGSTAB with the
+trait's `jvp` hook for any `InnerProduct` state (built-ins call `finite_difference_jvp`; custom
+states can supply analytic products), taking the inner residual tolerance and FD relative step
+from the trait (`1e-10`/`sqrt(f64 eps)` defaults, single-precision overrides for
+`f32`/`Vec2`/`Vec3`, delegated by `Particle<S>`). Both advance with the L-stable second-order formula and estimate error by
 `(dt/6)(k1 - 2k2 + k3)` through `Space.scaled_error`. `Options.pi` selects the PI or I-only
 controller with exponent `-1/3`. The cores return the exact number of field evaluations so
 `Report.nfev` matches the calls (direct scalar attempt: time derivative + factor column + two

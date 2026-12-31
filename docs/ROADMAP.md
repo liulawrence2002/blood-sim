@@ -27,14 +27,15 @@
 | 0.17.1 | `docs/STIFF.md` references audited: stale links replaced, Boost link updated, measured step-count table rechecked on v0.17.0 code and synced with COMPARISON.md |
 | 0.18.0 | Precision-aware matrix-free ROS23: `InnerProduct.krylov_tolerance()`/`fd_relative()` defaults with single-precision overrides, improved single-precision `ros23_jf` accuracy and zero-allocation regression tests |
 | 0.19.0 | DOP853 multi-event hybrid overloads `rk853_hybrid2`/`rk853_hybrid3` with per-event directions/probes, shared lazy dense-stage accounting, reset/continue/stop dispatch and zero-allocation tests |
+| 0.20.0 | User-supplied matrix-free Jacobian-vector hooks via `InnerProduct.jvp` plus public `finite_difference_jvp` helper, with exact call accounting tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Matrix-free preconditioning, user-supplied Jacobian/JVP, ROS23 dense
-   output/events, and higher-order stiff methods (Radau/Rodas) later.
+1. **Stiff follow-ups.** Matrix-free preconditioning, ROS23 dense output/events, and
+   higher-order stiff methods (Radau/Rodas) later.
 
 ## Non-goals for now
 

@@ -13,12 +13,13 @@ namespace sim
 
 /// Inner product on a state space, companion to `Space`.
 ///
-/// A Krylov solver (`bicgstab` below) needs `<a, b>` plus two precision hints for the
-/// matrix-free path: the relative inner residual tolerance and the relative finite-difference
-/// step. Implementations must be symmetric, linear in each argument, positive definite, finite
-/// for finite inputs, and consistent with the norm: `dot(a, a) == norm(a) * norm(a)`. The
-/// built-in implementations cover `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2`,
-/// `math.Vec3` and `Particle<S>`.
+/// A Krylov solver (`bicgstab` below) needs `<a, b>`, two precision hints for the matrix-free
+/// path, and a Jacobian-vector product hook. Implementations must be symmetric, linear in each
+/// argument, positive definite, finite for finite inputs, and consistent with the norm:
+/// `dot(a, a) == norm(a) * norm(a)`. The built-in implementations cover `f64`, `f32`,
+/// `math.DVec2`, `math.DVec3`, `math.Vec2`, `math.Vec3` and `Particle<S>` and use
+/// `finite_difference_jvp` for `jvp`; custom states can implement `jvp` analytically or call
+/// `finite_difference_jvp` themselves.
 pub trait InnerProduct {
     /// Inner product `<a, b>`.
     fn dot(a: Self, b: Self) -> f64
@@ -26,28 +27,45 @@ pub trait InnerProduct {
     /// `1e-10` (double precision); single-precision implementations override it so roundoff
     /// does not make the inner solve fail.
     fn krylov_tolerance() -> f64 { 1.0e-10 }
-    /// Relative finite-difference perturbation used by matrix-free Jacobian-vector products.
-    /// Defaults to `sqrt(f64 eps)`; single-precision implementations override it with
-    /// `sqrt(f32 eps)` so the perturbation is representable in the state precision.
+    /// Relative finite-difference perturbation used by the default matrix-free JVP. Defaults to
+    /// `sqrt(f64 eps)`; single-precision implementations override it with `sqrt(f32 eps)` so the
+    /// perturbation is representable in the state precision.
     fn fd_relative() -> f64 { 1.4901161193847656e-08 }
+    /// Jacobian-vector product `(J v, calls)` at `(t, y)` for the matrix-free ROS23 path, where
+    /// `J = df/dy`, `f0 = f(t, y)` and `dt` is the current attempt's signed step. Return the
+    /// number of calls to `f` you actually made so `report.nfev` stays exact. The built-ins use
+    /// `finite_difference_jvp`; override this to supply an analytic product.
+    fn jvp(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, dt: f64, v: Self) -> (Self, u64)
 }
 
 impl InnerProduct for f64 {
     fn dot(a: f64, b: f64) -> f64 { a * b }
+    fn jvp(f: (f64, f64) -> f64, t: f64, y: f64, f0: f64, dt: f64, v: f64) -> (f64, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 impl InnerProduct for f32 {
     fn dot(a: f32, b: f32) -> f64 { a.to_f64() * b.to_f64() }
     fn krylov_tolerance() -> f64 { 1.0e-5 }
     fn fd_relative() -> f64 { 0.00034526698300124393 }
+    fn jvp(f: (f64, f32) -> f32, t: f64, y: f32, f0: f32, dt: f64, v: f32) -> (f32, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 impl InnerProduct for math.DVec2 {
     fn dot(a: math.DVec2, b: math.DVec2) -> f64 { a.dot(b) }
+    fn jvp(f: (f64, math.DVec2) -> math.DVec2, t: f64, y: math.DVec2, f0: math.DVec2, dt: f64, v: math.DVec2) -> (math.DVec2, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 impl InnerProduct for math.DVec3 {
     fn dot(a: math.DVec3, b: math.DVec3) -> f64 { a.dot(b) }
+    fn jvp(f: (f64, math.DVec3) -> math.DVec3, t: f64, y: math.DVec3, f0: math.DVec3, dt: f64, v: math.DVec3) -> (math.DVec3, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 impl InnerProduct for math.Vec2 {
@@ -56,6 +74,9 @@ impl InnerProduct for math.Vec2 {
     }
     fn krylov_tolerance() -> f64 { 1.0e-5 }
     fn fd_relative() -> f64 { 0.00034526698300124393 }
+    fn jvp(f: (f64, math.Vec2) -> math.Vec2, t: f64, y: math.Vec2, f0: math.Vec2, dt: f64, v: math.Vec2) -> (math.Vec2, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 impl InnerProduct for math.Vec3 {
@@ -64,6 +85,9 @@ impl InnerProduct for math.Vec3 {
     }
     fn krylov_tolerance() -> f64 { 1.0e-5 }
     fn fd_relative() -> f64 { 0.00034526698300124393 }
+    fn jvp(f: (f64, math.Vec3) -> math.Vec3, t: f64, y: math.Vec3, f0: math.Vec3, dt: f64, v: math.Vec3) -> (math.Vec3, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
@@ -72,6 +96,9 @@ impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
     }
     fn krylov_tolerance() -> f64 { InnerProduct.krylov_tolerance<S>() }
     fn fd_relative() -> f64 { InnerProduct.fd_relative<S>() }
+    fn jvp(f: (f64, Particle<S>) -> Particle<S>, t: f64, y: Particle<S>, f0: Particle<S>, dt: f64, v: Particle<S>) -> (Particle<S>, u64) {
+        finite_difference_jvp(f, t, y, f0, dt, v)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -126,8 +153,9 @@ priv fn fd_f32_step(y: f64, f0: f64, a: f64) -> f32 {
 /// Forward-difference Jacobian-vector product `J v Γëê (f(t, y + d v) - f0) / d` with
 /// `d = fd_scale(y, f0, dt) / norm(v)`, so the perturbation sits about `sqrt(eps)` away from
 /// `y` in norm. Returns `(value, calls)`: zero with no call for a zero or non-finite `v`,
-/// otherwise one evaluation of `f`.
-priv fn fd_jvp<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64, v: S) -> (S, u64) {
+/// otherwise one evaluation of `f`. Public as a helper for custom `InnerProduct.jvp`
+/// implementations that want the precision-aware finite-difference product.
+pub fn finite_difference_jvp<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64, v: S) -> (S, u64) {
     let vn = v.norm()
     if !(vn > 0.0) || !finite(vn) {
         return (Space.zero(), 0u64)
@@ -219,7 +247,7 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
             let beta = (rho / rho_old) * (alpha_old / omega_old)
             r.add(p.sub(v.scale(omega_old)).scale(beta))
         }
-        let (jp, cp) = fd_jvp(f, t, y, f0, dt, p_next)
+        let (jp, cp) = InnerProduct.jvp<S>(f, t, y, f0, dt, p_next)
         let calls_p = calls + cp
         let v_next = p_next.sub(jp.scale(a))
         let denom = InnerProduct.dot(r_hat, v_next)
@@ -231,7 +259,7 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
         if s.norm() <= tol {
             break (x.add(p_next.scale(alpha)), true, calls_p)
         }
-        let (jt, ct) = fd_jvp(f, t, y, f0, dt, s)
+        let (jt, ct) = InnerProduct.jvp<S>(f, t, y, f0, dt, s)
         let calls_t = calls_p + ct
         let tvec = s.sub(jt.scale(a))
         let tt = InnerProduct.dot(tvec, tvec)

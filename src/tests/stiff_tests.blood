@@ -165,6 +165,52 @@ test "stiff_inner_product exposes precision-aware Krylov settings" {
     assert near(sim.InnerProduct.fd_relative<sim.Particle<math.Vec3>>(), fd32, 1.0e-15)
 }
 
+@derive(Copy)
+priv struct StiffLinearState {
+    value: f64
+}
+
+impl sim.Space for StiffLinearState {
+    fn zero() -> StiffLinearState { StiffLinearState { value: 0.0 } }
+    fn add(a: StiffLinearState, b: StiffLinearState) -> StiffLinearState {
+        StiffLinearState { value: a.value + b.value }
+    }
+    fn sub(a: StiffLinearState, b: StiffLinearState) -> StiffLinearState {
+        StiffLinearState { value: a.value - b.value }
+    }
+    fn scale(a: StiffLinearState, s: f64) -> StiffLinearState {
+        StiffLinearState { value: a.value * s }
+    }
+    fn norm(a: StiffLinearState) -> f64 { std.f64.abs(a.value) }
+    fn scaled_error(err: StiffLinearState, y: StiffLinearState, y_next: StiffLinearState, rtol: f64, atol: f64) -> f64 {
+        let scale = atol + rtol * std.f64.max(std.f64.abs(y.value), std.f64.abs(y_next.value))
+        std.f64.abs(err.value) / scale
+    }
+}
+
+impl sim.InnerProduct for StiffLinearState {
+    fn dot(a: StiffLinearState, b: StiffLinearState) -> f64 { a.value * b.value }
+    fn jvp(f: (f64, StiffLinearState) -> StiffLinearState, t: f64, y: StiffLinearState, f0: StiffLinearState, dt: f64, v: StiffLinearState) -> (StiffLinearState, u64) {
+        (StiffLinearState { value: -2.0 * v.value }, 0u64)
+    }
+}
+
+test "stiff_inner_product jvp hook is used by matrix-free ROS23" {
+    let (jp, cp) = sim.InnerProduct.jvp<f64>(stiff_double, 0.0, 1.0, 2.0, 0.01, 3.0)
+    assert cp == 1u64 && near(jp, 6.0, 1.0e-4)
+    let (zero, zero_calls) = sim.InnerProduct.jvp<f64>(stiff_double, 0.0, 1.0, 2.0, 0.01, 0.0)
+    assert zero == 0.0 && zero_calls == 0u64
+
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.1, max_steps: 1000u64, ..sim.Options.default() }
+    let calls: u64 = 0
+    let report = sim.ros23_jf({ (_t: f64, y: StiffLinearState) -> StiffLinearState => { calls += 1; StiffLinearState { value: -2.0 * y.value } } }, 0.0, StiffLinearState { value: 1.0 }, 1.0, opts)
+    assert !report.exhausted && report.t == 1.0
+    assert calls == report.nfev
+    // Analytic jvp returns 0 f calls, so each attempt calls f only for the time derivative + two stages.
+    assert report.nfev == 1u64 + 3u64 * (report.steps + report.rejected)
+    assert near(report.state.value, std.f64.exp(-2.0), 1.0e-5)
+}
+
 test "stiff_implicit factors and solves shifted systems" {
     // f64: f(t, y) = -2 y, a = 0.1 -> (1 - a J)^{-1} b = b / 1.2.
     let (fm1, fcount1) = sim.Implicit.factor(stiff_decay_1000, 0.0, 1.0, -1000.0, 0.001)
