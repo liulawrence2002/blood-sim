@@ -406,6 +406,41 @@ test "stiff_ros23_step advances smooth states and flags oversized steps" {
     assert near(back.state, std.f64.exp(0.99), 1.0e-5)
 }
 
+priv fn stiff_ramp(t: f64, y: f64) -> f64 { 3.0 }
+
+test "stiff_ros23_step dense output interpolates a linear ramp forward and backward" {
+    let opts = sim.Options.default()
+    let fwd = sim.ros23_step(stiff_ramp, 0.0, 1.0, 0.2, opts)
+    assert fwd.dense.eval(0.0) == 1.0
+    assert near(fwd.dense.eval(0.25), 1.0 + 3.0 * 0.05, 1.0e-12)
+    assert near(fwd.dense.eval(0.5), 1.0 + 3.0 * 0.1, 1.0e-12)
+    assert near(fwd.dense.eval(1.0), 1.6, 1.0e-12)
+    assert near(fwd.state, 1.6, 1.0e-12)
+
+    let back = sim.ros23_step(stiff_ramp, 0.5, 2.5, -0.2, opts)
+    assert near(back.dense.eval(0.0), 2.5, 1.0e-12)
+    assert near(back.dense.eval(0.5), 2.2, 1.0e-12)
+    assert near(back.dense.eval(1.0), 1.9, 1.0e-12)
+    assert near(back.state, 1.9, 1.0e-12)
+}
+
+test "stiff_ros23 dense output matches endpoints and nonlinear field on direct and matrix-free paths" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let direct = sim.ros23_step(stiff_forced, 0.0, 1.0, 0.01, opts)
+    let jf = sim.ros23_jf_step(stiff_forced, 0.0, 1.0, 0.01, opts)
+    assert near(direct.dense.eval(0.0), 1.0, 1.0e-12)
+    assert near(direct.dense.eval(1.0), direct.state, 1.0e-12)
+    assert near(jf.dense.eval(0.0), 1.0, 1.0e-12)
+    assert near(jf.dense.eval(1.0), jf.state, 1.0e-12)
+
+    let t_mid = 0.005
+    let exact_mid = t_mid - 1.0 + 2.0 * std.f64.exp(-t_mid)
+    assert near(direct.dense.eval(0.5), exact_mid, 1.0e-5)
+    assert near(jf.dense.eval(0.5), direct.dense.eval(0.5), 1.0e-6)
+    let t_q = 0.0025
+    assert near(direct.dense.eval(0.25), t_q - 1.0 + 2.0 * std.f64.exp(-t_q), 1.0e-5)
+}
+
 test "stiff_ros23 fixed steps converge at second order" {
     let exact_quad = 0.5
     let d20 = std.f64.abs(stiff_fixed_direct(stiff_quad, 1.0, 20u64) - exact_quad)
@@ -695,12 +730,13 @@ priv fn stiff_drivers_once() -> f64 {
     let e = sim.ros23_jf(stiff_prothero_1000, 0.0, 1.0, 1.0, opts).state
     let step = sim.ros23_step(stiff_rot_2d, 0.0, math.DVec2.new(1.0, 0.0), 0.01, opts)
     let dot = sim.InnerProduct.dot(step.state, step.state)
+    let dense_mid = step.dense.eval(0.5).x
     let (fm, _) = sim.Implicit.factor(stiff_rot_2d, 0.0, step.state, stiff_rot_2d(0.0, step.state), 0.01)
     let .Some(m) = fm else {
         return 0.0
     }
     let x = sim.Implicit.solve(m, math.DVec2.new(1.0, 0.0))
-    a + b + c + d + e + dot + x.x
+    a + b + c + d + e + dot + x.x + dense_mid
 }
 
 test "stiff_ros23 drivers allocate nothing" {

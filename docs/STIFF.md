@@ -52,7 +52,8 @@ when singular or non-finite) plus the number of field evaluations it made. Built
 pub const ROS23_D: f64 = 0.2928932188134524    // 1 / (2 + sqrt(2))
 pub const ROS23_E32: f64 = 7.414213562373095  // 6 + sqrt(2)
 
-pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64 }
+pub struct Ros23Dense<S> { ... }                 // dense.eval(theta) cubic Hermite
+pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64, pub dense: Ros23Dense<S> }
 
 pub fn ros23_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn ros23<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
@@ -71,6 +72,11 @@ pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Repor
   `(dt / 6) (k1 - 2 k2 + k3)` as the third-order local error estimate through
   `Space.scaled_error`. `Options.pi` selects PI or I-only control with exponent `-1/3`, the same
   safety `0.9` and clamp `[0.2, 5.0]` as the explicit drivers.
+- `ros23_step` and `ros23_jf_step` return a cubic Hermite `dense` interpolant on every attempt
+  with a valid factor. It uses endpoint states and derivatives (`f0 = f(t, y)` and
+  `f2 = f(t + dt, y_next)`), matches the endpoints at `theta = 0` and `1`, extrapolates outside
+  `[0, 1]`, supports backward steps, and has `O(dt^4)` state interpolation error. Failed factors
+  return a zero-state placeholder.
 - Forward and backward time (`t1 < t0` works), zero span returns `y0` without calling `f`,
   `dt0`/`dt_max` and the automatic first step behave as in `rk45`, and accepted steps reuse the
   endpoint derivative `f2` (FSAL).
@@ -125,7 +131,8 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
-- No dense output, events, observers or requested-time sampling for ROS23 yet.
+- No event drivers, observers or requested-time sampling for ROS23 yet; dense output exists on
+  `Ros23Step.dense`.
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
 
 ## References

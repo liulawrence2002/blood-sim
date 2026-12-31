@@ -14,7 +14,7 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
+  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output
   events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
@@ -49,7 +49,7 @@ does not change public paths. Tests live under `src/tests/` because the package 
 | `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
 | `Body<S>` | `{mass, particle}` for `nbody_accel`, `nbody_step`, `nbody_energy`. |
 | `InnerProduct` / `Implicit<M>` | Stiff-solver traits: `dot(a, b)`, precision hints `krylov_tolerance()`/`fd_relative()`, the `jvp` Jacobian-vector hook (`finite_difference_jvp` helper) and right `precondition` hook for matrix-free Krylov solves; `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor. |
-| `Ros23Step<S>` | Stiff attempt: `{ state, error, dt_next }`; `error <= 1.0` accepts. |
+| `Ros23Step<S>` / `Ros23Dense<S>` | Stiff attempt: `{ state, error, dt_next, dense }`; `error <= 1.0` accepts; `dense` is a cubic Hermite interpolant (`eval(theta)`, `O(dt^4)`) over the attempted step. |
 
 ## Shared internal helpers
 
@@ -236,7 +236,8 @@ field evaluations = 4 calls for `f64`/`f32`; `DVec2`/`Vec2` 5, `DVec3`/`Vec3` 6;
 counts each BiCGSTAB JVP). A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
 stage/error with a valid factor stops immediately (`NonFinite`). `docs/STIFF.md` records method
-notes, measured tables and limits (no dense output/events yet; adaptive preconditioners future work).
+notes, measured tables and limits (ROS23 dense output exists on `Ros23Step.dense`; event and
+sampling drivers and adaptive preconditioners are future work).
 
 ## Benchmarks
 

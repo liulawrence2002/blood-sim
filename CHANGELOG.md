@@ -3,6 +3,19 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.24.0 - 2026-12-31
+
+### Added
+
+- ROS23 dense output: `Ros23Dense<S>` and `Ros23Step.dense` provide a cubic Hermite interpolant
+  over every attempted step with a valid factor, built from endpoint states and derivatives
+  (`O(dt^4)` state interpolation error, exact endpoint interpolation by construction, backward
+  steps supported). `ros23_step` and `ros23_jf_step` populate it without extra field calls; failed
+  factors carry a zero-state placeholder.
+- 2 new tests in `src/tests/stiff_tests.blood` (181 total) covering exact linear-ramp dense
+  interpolation forward/backward, nonlinear midpoint accuracy on direct and matrix-free steps,
+  endpoints, and zero-allocation dense evaluation.
+
 ## 0.23.0 - 2026-12-31
 
 ### Added

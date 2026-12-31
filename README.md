@@ -26,7 +26,7 @@ Built and tested with Blood `0.0.28`.
 | `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
 | `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853`, `rk853_each`, `rk853_times` |
 | `dop853_hybrid.blood` | `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3` (DOP853 Continue/Stop/Reset callbacks and bounded multi-event drivers reusing `EventAction<S>`/`HybridReport<S>`) |
-| `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` |
+| `stiff.blood` | `InnerProduct`, `Implicit<M>`, `ROS23_D`, `ROS23_E32`, `Ros23Dense<S>`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_jf_step`, `ros23_jf` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
@@ -227,7 +227,11 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   `precondition`/`apply_preconditioner` with an approximate inverse without changing the ODE
   solution. `Implicit<M>.factor` returns `(Option<M>, calls)` and `.solve` applies the factor.
   `ROS23_D` and `ROS23_E32` are the method constants.
-- `Ros23Step<S>` is `{ state, error, dt_next }`; `error <= 1.0` accepts the attempt.
+- `Ros23Step<S>` is `{ state, error, dt_next, dense }`; `error <= 1.0` accepts the attempt.
+  `dense` is a cubic Hermite `Ros23Dense<S>` over the attempted step built from the endpoint
+  states and derivatives: `dense.eval(theta)` is accurate to `O(dt^4)` for the state, matches the
+  endpoints at `theta = 0` and `1`, extrapolates outside `[0, 1]`, and works for forward or
+  backward steps. A failed factor (`error = inf`) carries a zero placeholder.
 - Forward and backward time, zero span, `dt0`/`dt_max` and FSAL reuse work as in `rk45`.
 - Stop reasons: `ReachedEnd`, `MaxSteps`, `Stalled` (a singular or non-finite factor shrinks the
   step until it stalls) and `NonFinite` (non-finite stage/error with a valid factor).
@@ -237,8 +241,8 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   custom `InnerProduct.jvp` hooks can supply analytic Jacobian products and
   `InnerProduct.precondition`/`apply_preconditioner` hooks can supply right preconditioners;
   built-in vector states get the full shifted-system inverse as a preconditioner while scalars
-  use identity. Adaptive preconditioners for larger/custom states, ROS23 dense output/events and
-  higher-order stiff methods are future work. See [docs/STIFF.md](docs/STIFF.md) for method
+  use identity. Adaptive preconditioners for larger/custom states, ROS23 event/sampling drivers
+  and higher-order stiff methods are future work. See [docs/STIFF.md](docs/STIFF.md) for method
   notes, measured tables and references.
 
 ## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
@@ -520,7 +524,8 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: ROS23 dense output/events and matrix-free stiff preconditioning/events.
+- Not shipped yet: ROS23 event/observer/requested-time drivers, adaptive matrix-free stiff
+  preconditioners, and higher-order stiff methods.
 
 ## Comparison with other ecosystems
 
@@ -543,7 +548,7 @@ push and record.
 | Adaptive non-stiff | DOPRI5 (5(4)), DOP853 (8(5,3)) | RK45/DOPRI5, DOP853, Cash-Karp, Tsit5/Vern |
 | Per-component tolerances | yes | yes (array `atol`) |
 | Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
-| Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (particles) | yes (orders 4-7) |
+| Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (ROS23 steps and particles) | yes (orders 4-7) |
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
 | Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; up to 3 independent named events on both DOPRI5 and DOP853 | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
@@ -555,8 +560,8 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: stiff follow-ups such as adaptive preconditioners, ROS23 dense
-output/events and higher-order methods (`docs/STIFF.md`).
+Next steps, in priority order: stiff follow-ups such as ROS23 event/sampling drivers, adaptive
+preconditioners and higher-order methods (`docs/STIFF.md`).
 
 ## Examples
 
@@ -572,10 +577,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.23.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.24.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.23.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.24.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -611,7 +616,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
 `segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
-`dop853_hybrid_tests.blood`): 179 tests
+`dop853_hybrid_tests.blood`): 181 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -632,8 +637,8 @@ requested-time sampling and its validation (`rk45_times`, `rk853_times` includin
 forward/backward/contiguity/vector states/exhaustion, DOP853 dense-stage `nfev` accounting),
 N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
 linear/nonlinear/L-stable/Prothero-Robinson/particle cases plus single-precision direct and
-precision-aware matrix-free paths, custom `jvp` and preconditioner hooks with exact `nfev` and
-stop reasons,
+precision-aware matrix-free paths, custom `jvp` and preconditioner hooks, ROS23 cubic Hermite
+dense output with exact `nfev` and stop reasons,
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
 interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`;
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) records a reference baseline, the machine used and the
