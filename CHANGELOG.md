@@ -3,6 +3,15 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.17.1 - 2026-12-31
+
+### Docs and benchmarks
+
+- Audited `docs/STIFF.md`: replaced the two publisher DOI links that return HTTP 403 with
+  accessible sources, updated the Boost.Odeint link from 1.85.0 to current docs, and rechecked
+  the measured step-count table on shipped v0.17.0 ROS23 code. Synced the measured note in
+  `docs/COMPARISON.md`.
+
 ## 0.17.0 - 2026-12-31
 
 ### Added

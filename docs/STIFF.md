@@ -79,18 +79,18 @@ pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Repor
 - The error is controlled component-wise by `Space.scaled_error`; as with any adaptive solver
   the tolerance bounds the local error estimate, not the global error.
 
-## Measured prototype notes
+## Measured notes
 
-These numbers were measured during the prototype review on the same machine and tolerances
-(`rtol = 1e-6`, `atol = 1e-9` unless noted); use them for relative guidance, not as a guarantee:
+These numbers were measured on the shipped ROS23 code at v0.17.0 on the development machine with
+`rtol = 1e-6`, `atol = 1e-9` unless noted. Use them for relative guidance, not as a guarantee:
 
 | Problem | `rk45` steps | `ros23` steps | `ros23_jf` steps |
 | --- | --- | --- | --- |
-| Prothero-Robinson `lambda = -1000`, `[0, 1]` | 357 | 405 | 405 |
-| Prothero-Robinson `lambda = -1e5`, `[0, 1]` | 30,223 | 642 | 642 |
-| `y' = -1000 y`, `[0, 10]` | 3,069 | 368 | 368 |
-| 2D stiff linear (`eig -1, -1000`), `[0, 10]` | 3,045 | 435 | 435 |
-| Stiff damped particle, `[0, 10]` | 322 | no `Implicit` impl | 122 |
+| Prothero-Robinson `lambda = -1000`, `[0, 1]` | 359 | 408 | 408 |
+| Prothero-Robinson `lambda = -1e5`, `[0, 1]` | 30,242 | 645 | 645 |
+| `y' = -1000 y`, `[0, 10]` | 3,071 | 368 | 368 |
+| 2D stiff linear (`eig -1, -1000`), `[0, 10]` | 3,050 | 436 | 436 |
+| Stiff damped particle, `[0, 10]` | 323 | no `Implicit` impl | 122 |
 
 ## Limitations and follow-ups
 
@@ -106,11 +106,11 @@ These numbers were measured during the prototype review on the same machine and 
 ## References
 
 - Shampine & Reichelt, "The MATLAB ODE Suite", SIAM J. Sci. Comput. 18(1), 1997, section 4.1:
-  https://doi.org/10.1137/S1064827594276424
+  https://hal.science/hal-01333731
 - SciPy `Radau`: https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.Radau.html
 - SciPy `BDF`: https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.BDF.html
 - SUNDIALS CVODE mathematics: https://sundials.readthedocs.io/en/latest/cvode/Mathematics_link.html
-- Boost.Odeint steppers: https://www.boost.org/doc/libs/1_85_0/libs/numeric/odeint/doc/html/boost_numeric_odeint/odeint_in_detail/steppers.html
+- Boost.Odeint steppers: https://www.boost.org/doc/libs/latest/libs/numeric/odeint/doc/html/boost_numeric_odeint/odeint_in_detail/steppers.html
 - OrdinaryDiffEq Rosenbrock methods: https://docs.sciml.ai/DiffEqDocs/stable/solvers/ode_solve/
 - KPP Rosenbrock methods: https://kpp.readthedocs.io/en/latest/num_methods/rosenbrock-methods.html
-- van der Vorst, BiCGSTAB (1992): https://doi.org/10.1137/0913035
+- van der Vorst, "Bi-CGSTAB" (1992), accessible overview: https://en.wikipedia.org/wiki/BiCGSTAB

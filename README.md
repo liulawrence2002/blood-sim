@@ -556,10 +556,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.17.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.17.1` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.17.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.17.1 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)

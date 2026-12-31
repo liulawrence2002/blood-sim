@@ -24,6 +24,7 @@
 | 0.15.0 | Backward `rk853_event` runs with time-based `Direction`, `t0` suppression, endpoint/interior dense-stage accounting and `rk853`/non-finite parity |
 | 0.16.0 | `rk853_segments`: per-step degree-7 `Dense853<S>` callbacks for buffering/plotting, contiguous forward/backward segments, +3 dense-stage `nfev` per accepted segment, zero-allocation |
 | 0.17.0 | First-class multi-event hybrid drivers `rk45_hybrid2`/`rk45_hybrid3` with independent per-event directions and root-at-start probes, callback/report event indices, reset/continue/stop dispatch and zero-allocation tests |
+| 0.17.1 | `docs/STIFF.md` references audited: stale links replaced, Boost link updated, measured step-count table rechecked on v0.17.0 code and synced with COMPARISON.md |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.

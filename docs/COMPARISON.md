@@ -74,11 +74,10 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
   68 for DOPRI5 on `y' = y` over `[0, 1]`; 56 vs 802 accepted steps on the harmonic oscillator
   over `[0, 10]`. DOP853 fixed-step error ratios were about 237 for `N = 4` vs `8`, and
   dense-output interpolation error ratios about 263 on halving `dt` (order 8).
-- Prototype review (v0.7.0): on Prothero-Robinson over `[0, 1]` at `rtol = 1e-6`,
-  `atol = 1e-9`, `rk45` took 30,223 steps at `lambda = -1e5` vs 642 for `ros23`; at
-  `lambda = -1000`, `rk45` took 357 vs 405 for `ros23`. See [STIFF.md](STIFF.md) for the full
-  table, method notes and limitations; [BENCHMARKS.md](BENCHMARKS.md) records current
-  `blood bench` baselines.
+- Shipped code at v0.17.0: on Prothero-Robinson over `[0, 1]` at `rtol = 1e-6`, `atol = 1e-9`,
+  `rk45` took 30,242 steps at `lambda = -1e5` vs 645 for `ros23`; at `lambda = -1000`, `rk45`
+  took 359 vs 408 for `ros23`. See [STIFF.md](STIFF.md) for the full table, method notes and
+  limitations; [BENCHMARKS.md](BENCHMARKS.md) records current `blood bench` baselines.
 
 ## Sources
 
