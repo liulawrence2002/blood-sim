@@ -43,6 +43,22 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
 - `docs/` holds architecture, comparison, roadmap, loop protocol (`LOOP.md`) and the issue
   ledger (`ISSUES.md`). `CHANGELOG.md` gets an entry for every released change.
 
+## Benchmarks and baselines
+
+The full gate runs a fast benchmark smoke (`blood bench -k bench_ --samples 1 --warmup-ms 10
+--min-ms 10`). For a more stable local measurement and regression check:
+
+```sh
+blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
+```
+
+A recorded baseline, its environment and the optional `--compare` workflow live in
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md). The compare step is deliberately **not** part of CI:
+timings are noisy on shared runners and across machines. Copy the committed baseline JSON to a
+temporary path outside the checkout before passing it to `--compare` (required on some Windows
+D: checkouts). Treat a regression as a prompt to investigate with interleaved runs on the same
+machine and toolchain.
+
 ## Adding a feature
 
 1. Write down the public shape first: types, fields, preconditions (`requires`), diagnostics

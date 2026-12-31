@@ -26,7 +26,7 @@ src/                   library modules, all in namespace sim
   bench.blood            bench_* entry points for blood bench
   tests/                 hermetic tests in namespace sim.tests
 examples/              runnable programs (own workspace member, depends on sim via .Path; includes stiff.blood)
-docs/                  this file, COMPARISON.md, ROADMAP.md, STIFF.md, LOOP.md, ISSUES.md
+docs/                  this file, COMPARISON.md, ROADMAP.md, STIFF.md, BENCHMARKS.md, benchmarks/, LOOP.md, ISSUES.md
 .github/workflows/     CI
 ```
 
@@ -216,7 +216,9 @@ limits (no dense output/events yet, fixed inner tolerance `1e-10`, single-precis
 `src/bench.blood` exposes `pub fn bench_*(mut b: std.perf.Bencher) -> u64` entry points discovered
 by `blood bench`: fixed RK4, DOPRI5 (decay, oscillator), DOP853 Lorenz, Verlet/Yoshida orbits and
 the three-body N-body step. Each returns an accumulator derived from the result so the solver
-work cannot be elided. Use `blood bench --save NAME` / `--compare NAME` to catch regressions.
+work cannot be elided. Use `blood bench --save NAME` / `--compare NAME` to catch regressions;
+[docs/BENCHMARKS.md](BENCHMARKS.md) records a committed reference baseline and the optional
+compare workflow (not a required CI gate because timings are machine- and load-dependent).
 
 ## Testing strategy
 

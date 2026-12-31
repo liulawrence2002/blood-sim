@@ -25,7 +25,7 @@ Layout:
 - `src/tests/*_tests.blood` — hermetic tests in `namespace sim.tests`. Shared helpers: `near` (ode_tests), `exp_field`/`oscillator_field`/`nan_field`/`inf_field`/`zero_field` (adaptive_tests), `harmonic_accel`/`harmonic_field`/`forced_accel` (mechanics_tests). Feature helpers are prefixed (`dop853_`, `hybrid_`, `nbody_`, `stiff_`).
 - `examples/` — separate workspace member (`examples.orbit`, `examples.bounce`, `examples.lorenz`, `examples.nbody`, `examples.stiff`); run with `blood run examples.orbit.main` etc. Run examples after changing drivers.
 - `examples/stiff.blood` — ROS23 vs DOPRI5 on Prothero-Robinson; run with `blood run examples.stiff.main`.
-- `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md, STIFF.md (ROS23 method notes, measured table, limits), LOOP.md (autonomous loop protocol), ISSUES.md (issue ledger and run log). Update CHANGELOG.md and README.md for user-facing changes; follow docs/LOOP.md when running a goal-loop issue.
+- `docs/` — ARCHITECTURE.md (shared helper contracts, invariants), COMPARISON.md, ROADMAP.md, STIFF.md (ROS23 method notes, measured table, limits), BENCHMARKS.md (recorded baseline, environment, optional compare workflow), benchmarks/ (committed baseline JSON), LOOP.md (autonomous loop protocol), ISSUES.md (issue ledger and run log). Update CHANGELOG.md and README.md for user-facing changes; follow docs/LOOP.md when running a goal-loop issue.
 - Do not edit `feat/stiff-spike` from main work; its prototype is now promoted into `src/stiff.blood`.
 
 Style notes:

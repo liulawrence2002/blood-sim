@@ -3,6 +3,18 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.13.1 - 2026-12-30
+
+### Docs and benchmarks
+
+- Recorded the `sim.bench_*` reference baseline in
+  `docs/benchmarks/baseline-windows-x86_64-2026-12-30.json` (Windows 11, Intel Core Ultra 7 165H,
+  Blood 0.0.28, `--samples 5 --warmup-ms 100 --min-ms 100`).
+- Added `docs/BENCHMARKS.md` with the measured medians/p95/peak RSS, environment, save command and
+  an optional `--compare` workflow (copy the baseline to a temp path outside the checkout first);
+  documented in CONTRIBUTING, README and ARCHITECTURE that timing comparison is not a required CI
+  gate.
+
 ## 0.13.0 - 2026-12-30
 
 ### Added

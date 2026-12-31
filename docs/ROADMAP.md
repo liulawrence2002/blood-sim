@@ -18,6 +18,7 @@
 | 0.11.0 | `rk45_segments`: per-step quartic `Dense<S>` callbacks for buffering/plotting, contiguous forward/backward segments, zero-allocation |
 | 0.12.0 | Hybrid robustness: configurable `EventOptions.probe` for root-at-start arcs and documented two-event product callback shape |
 | 0.13.0 | DOP853 hybrid callbacks: `rk853_hybrid` Continue/Stop/Reset on `Dense853` with lazy dense-stage accounting, backward runs and configurable probe |
+| 0.13.1 | Benchmark baseline recorded in `docs/benchmarks/` with environment details and optional compare workflow in `docs/BENCHMARKS.md` (not a CI gate) |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
@@ -33,8 +34,6 @@ The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its proto
 4. **Stiff follow-ups.** `Implicit` impls for `f32`/`Vec2`/`Vec3`, precision-aware inner
    tolerance and preconditioning, user-supplied Jacobian/JVP, ROS23 dense output/events, and
    higher-order stiff methods (Radau/Rodas) later.
-5. **Benchmark baselines.** Record `blood bench --save` baselines for the `sim.bench_*` suite in
-   CI or release notes so regressions are visible.
 
 ## Non-goals for now
 

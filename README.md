@@ -66,7 +66,7 @@ blood-sim/
 ├── src/                   # library modules (namespace sim)
 │   └── tests/             # hermetic tests (namespace sim.tests)
 ├── examples/              # runnable programs (own workspace member)
-├── docs/                  # architecture, comparison, roadmap, loop protocol, issue ledger
+├── docs/                  # architecture, comparison, roadmap, benchmarks, protocol, ledger
 ├── README.md, CHANGELOG.md, CONTRIBUTING.md, AGENTS.md, LICENSE
 └── .github/workflows/ci.yml
 ```
@@ -540,10 +540,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.13.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.13.1` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.13.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.13.1 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -597,7 +597,9 @@ requested-time sampling and its validation (`rk45_times`, `rk853_times` includin
 states/exhaustion), N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
 linear/nonlinear/L-stable/Prothero-Robinson/particle cases with exact `nfev` and stop reasons,
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
-interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`.
+interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`;
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md) records a reference baseline, the machine used and the
+optional `--compare` workflow.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, module boundaries and review
 gate. Version history is in [CHANGELOG.md](CHANGELOG.md).
