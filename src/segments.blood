@@ -80,3 +80,90 @@ pub fn rk45_segments<S: Space + Copy>(
         continue(t, y, attempt.dt_next, steps, rejected + 1, k1, 0.0, used)
     }
 }
+
+/// Integrate from `t0` to `t1` (forward or backward) with Dormand-Prince 8(5,3) and call
+/// `on_segment(t, dt, dense)` after every accepted step.
+///
+/// `t` is the signed start time of the step and `dt` its signed width (`t + theta * dt` for
+/// `theta` in `[0, 1]` covers the step, so `dt` is negative for backward runs and equals
+/// `t1 - t` on the final step). `dense` is the degree-7 dense-output interpolant of that step:
+/// `dense.eval(theta)` returns the state at `t + theta * dt`, `theta = 0` is the start state,
+/// `theta = 1` matches the step's end state up to floating-point rounding, values outside
+/// `[0, 1]` extrapolate, and the interpolation error is `O(dt^8)`. Consecutive segments are
+/// contiguous: the next segment's `t` is the previous `t + dt`, and the last one ends at `t1`.
+///
+/// Rejected attempts never call `on_segment`; a zero-span run (`t1 == t0`) does not call it
+/// either. The integration loop matches `rk853_each` with a no-op observer (same controllers,
+/// automatic first step, `steps`, `rejected`, `state` and `stop` reasons), except that every
+/// accepted step builds its `Dense853` interpolant with `dop853_dense` for the callback. That
+/// costs three extra evaluations of `f` per accepted segment: with explicit `dt0`,
+/// `report.nfev = 1 + 12 * (steps + rejected) + 3 * steps`, and with the automatic first-step
+/// probe `2 + 12 * (steps + rejected) + 3 * steps` (whereas `rk853`/`rk853_each` pay `12` per
+/// attempt and no dense stages). Rejected attempts never build dense output. A no-op callback
+/// allocates nothing. `on_segment` is an inline closure or named function; it is never stored
+/// and cannot fail. If the run stops early (`report.exhausted`), the last emitted segment ends
+/// at `report.t` rather than `t1`.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0` and `max_steps > 0` (violations
+/// trap `requires_violation`).
+pub fn rk853_segments<S: Space + Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    on_segment: (f64, f64, Dense853<S>) -> (),
+) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let k0 = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let core = dop853_core(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 12u64
+        if !std.f64.is_finite(core.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: core.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if core.error <= 1.0 {
+            let next_dt = cap_step(core.dt_next, options, sgn)
+            let dense = dop853_dense(f, t, y, h, core.state, core.ks)
+            let used_dense = used + 3u64
+            on_segment(t, h, dense)
+            if last {
+                break Report { state: core.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used_dense }
+            }
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], core.error, used_dense)
+        }
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, 0.0, used)
+    }
+}

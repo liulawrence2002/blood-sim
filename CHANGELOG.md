@@ -3,6 +3,23 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.16.0 - 2026-12-30
+
+### Added
+
+- `rk853_segments(f, t0, y0, t1, options, on_segment)` in `src/segments.blood`: DOP853
+  counterpart of `rk45_segments` that calls `on_segment(t, h, Dense853<S>)` for every accepted
+  step, forward or backward. Segments are contiguous, signed (`h < 0` backward) and end at `t1`,
+  or at `report.t` when the run exhausts early; rejected attempts and zero-span runs emit no
+  segments. `steps`, `rejected`, `state` and `stop` match `rk853_each`, while every accepted
+  segment builds its degree-7 interpolant with `dop853_dense` for the callback. That adds three
+  evaluations of `f` per accepted segment to `nfev` (`1 + 12 * (steps + rejected) + 3 * steps`
+  with explicit `dt0`, or `2 + ...` with the automatic first-step probe); rejected attempts
+  never build dense output and a no-op callback allocates nothing.
+- 6 new tests in `src/tests/dop853_segments_tests.blood` (164 total) covering forward/backward
+  contiguity, signed widths and dense-output accuracy, exact dense-stage `nfev` accounting from
+  a counter closure, zero span, early exhaustion, vector-state segments and zero allocation.
+
 ## 0.15.0 - 2026-12-30
 
 ### Added

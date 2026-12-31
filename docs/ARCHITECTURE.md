@@ -20,7 +20,7 @@ src/                   library modules, all in namespace sim
   dop853_hybrid.blood    rk853_hybrid Continue/Stop/Reset callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
-  segments.blood         rk45_segments per-step Dense<S> callbacks for buffering/plotting
+  segments.blood         rk45_segments / rk853_segments per-step Dense<S> / Dense853<S> callbacks for buffering/plotting
   mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Hermite interpolation
   nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
   bench.blood            bench_* entry points for blood bench
@@ -86,6 +86,9 @@ controller.
   automatic first step: `nfev = 2 + 6 * (steps + rejected)` for DOPRI5 and
   `2 + 12 * (steps + rejected)` for DOP853; with explicit `dt0` the leading 2 becomes 1.
   A non-finite initial derivative skips probing. `rk45_hybrid` adds one call per `Reset`.
+  `rk853_segments` builds `Dense853` for every accepted segment, adding 3 calls per accepted
+  step (`nfev = 1 + 12 * (steps + rejected) + 3 * steps` with explicit `dt0`, or `2 + ...` with
+  the automatic probe); rejected attempts never build dense output.
 - **Error scaling**: `Space.scaled_error` weights each component by
   `atol + rtol * max(|y|, |y_next|)`; vectors use RMS, `Particle` uses max of the position and
   velocity measures. Use this instead of inventing another norm.
@@ -95,10 +98,10 @@ controller.
   and the offending attempt counted as rejected; `t`/`state` stay at the last accepted point.
 - **Controller history**: rejected attempts reset `err_prev` to zero and retry with I-only
   control; accepted attempts pass their scaled error forward.
-- **Backward time**: `rk45`, `rk45_each`, `rk853`, `rk853_each`, `rk853_times` and the step
-  functions accept negative `dt`; `dt_next` is signed and steering follows the interval
-  direction. `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid` and the `locate_event` /
-  `locate_event853` dense-step locators all support backward steps.
+- **Backward time**: `rk45`, `rk45_each`, `rk45_segments`, `rk853`, `rk853_each`, `rk853_times`,
+  `rk853_segments` and the step functions accept negative `dt`; `dt_next` is signed and steering
+  follows the interval direction. `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid` and
+  the `locate_event` / `locate_event853` dense-step locators all support backward steps.
 
 ## Event and hybrid semantics
 
@@ -182,6 +185,16 @@ value; the driver keeps no ownership of segments and does not allocate. Rejected
 zero-span runs emit no segments; the emitted sequence is contiguous (`segment_{i+1}.t ==
 segment_i.t + segment_i.h`) and ends at `t1`, or at the point of an early stop when
 `report.exhausted`. `steps`, `rejected`, `nfev`, `stop` and `state` match `rk45_each`.
+
+`rk853_segments(f, t0, y0, t1, options, on_segment)` is the DOP853 counterpart on
+`Dense853<S>`. It runs the same loop as `rk853_each` (same controllers, automatic first step,
+`steps`, `rejected`, `state` and `stop` reasons) and builds the degree-7 interpolant with
+`dop853_dense` for every accepted segment, so each accepted step adds three evaluations of `f`
+to `nfev`: `1 + 12 * (steps + rejected) + 3 * steps` with explicit `dt0` (or `2 + ...` with
+the automatic first-step probe), compared with `rk853`/`rk853_each` paying 12 per attempt and
+no dense stages. Rejected attempts never build dense output; zero-span runs emit no segments
+and call nothing. Segments are signed and contiguous and end at `t1`, or at `report.t` on an
+early stop; a no-op callback allocates nothing.
 
 ## N-body helpers (`nbody.blood`)
 

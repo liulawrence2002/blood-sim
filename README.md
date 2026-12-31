@@ -31,7 +31,7 @@ Built and tested with Blood `0.0.28`.
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid` (continue, stop and state-reset callbacks) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
-| `segments.blood` | `rk45_segments` (per-step dense interpolant segments for buffering or plotting) |
+| `segments.blood` | `rk45_segments`, `rk853_segments` (per-step dense interpolant segments for buffering or plotting) |
 | `mechanics.blood` | `Particle<S>` (`pos`, `vel`), `Particle.at/new/derivative/kinetic_energy/hermite`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step` |
 | `nbody.blood` | `Body<S>`, `Body.at/new`, `nbody_accel`, `nbody_step`, `nbody_energy` (pairwise gravity, softening, leapfrog) |
 | `bench.blood` | `bench_*` entry points for `blood bench` |
@@ -360,10 +360,10 @@ index. Duplicates are allowed; times equal to `t0` sample `y0` before any step, 
 times are left unsampled. The integration matches `rk45_each` with a no-op observer (same
 controllers, first step, diagnostics and `nfev`).
 
-## Dense segments (`rk45_segments`)
+## Dense segments (`rk45_segments`, `rk853_segments`)
 
 When you want to keep or plot the trajectory rather than sample it on the fly, `rk45_segments`
-hands every accepted step's quartic interpolant to a callback:
+and `rk853_segments` hand every accepted step's interpolant to a callback:
 
 ```blood
 let starts: Vec<f64> = []
@@ -378,13 +378,22 @@ let report = sim.rk45_segments(decay, 0.0, 1.0, 1.0, options) { t, dt, dense =>
 
 - `t` is the signed step start and `dt` its signed width (`t + theta * dt` for `theta` in
   `[0, 1]` covers the step; `dt` is negative for backward runs and equals `t1 - t` on the final
-  step). `dense` is the same quartic `Dense<S>` returned by `rk45_step`.
+  step). `dense` is the quartic `Dense<S>` returned by `rk45_step`, or the degree-7
+  `Dense853<S>` returned by `rk853_step` for `rk853_segments`.
 - Consecutive segments are contiguous: each segment starts at the previous `t + dt`, and the
   last ends at `t1`. Rejected attempts never call the callback; a zero-span run does not call it.
-- The integration matches `rk45_each` with a no-op observer (same controllers, first step,
+- `rk45_segments` matches `rk45_each` with a no-op observer (same controllers, first step,
   `stop` reasons and exact `nfev`), and a no-op callback allocates nothing. If the run
   exhausts early, the last emitted segment ends at `report.t`.
-- Works forward and backward and with any `Space` state.
+- `rk853_segments` mirrors `rk45_segments` on DOP853 (same loop, controllers, `stop` reasons
+  and signature shape with `Dense853<S>`), but builds the degree-7 interpolant for every
+  accepted segment via `dop853_dense`. Those three extra evaluations of `f` per accepted
+  segment are included in `report.nfev`: with explicit `dt0`,
+  `report.nfev = 1 + 12 * (steps + rejected) + 3 * steps` (with the automatic first-step probe,
+  `2 + 12 * (steps + rejected) + 3 * steps`); rejected attempts never build dense output. A
+  no-op callback allocates nothing.
+- Both work forward and backward and with any `Space` state; if the run exhausts early, the
+  last emitted segment ends at `report.t`.
 
 ## N-body gravity (`nbody_*`)
 
@@ -487,9 +496,7 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
 - `ros23`, `ros23_jf`, `ros23_step` and `ros23_jf_step` require the same preconditions as the
   `rk45` family; `Implicit.factor` returns `(None, calls)` instead of trapping on a singular or
   non-finite factor, so the driver can shrink and retry.
-- Not shipped yet: DOP853 dense segments (use `rk45_segments` for DOPRI5, or
-  `rk853_each`/`rk853_times`), a first-class multi-event hybrid driver, and ROS23 dense
-  output/events.
+- Not shipped yet: a first-class multi-event hybrid driver, and ROS23 dense output/events.
 
 ## Comparison with other ecosystems
 
@@ -516,16 +523,16 @@ push and record.
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
 | Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
-| Backward integration | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
+| Backward integration | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
-| Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times` (`t_eval`-style dense sampling), `rk45_segments`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
+| Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times` (`t_eval`-style dense sampling), `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, pairwise) | not in SciPy/Rust `ode_solvers`; DiffEq has `NBodySimulator` |
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: DOP853 dense segments, a first-class multi-event hybrid API,
-and higher-order or precision-aware stiff follow-ups (`docs/STIFF.md`).
+Next steps, in priority order: a first-class multi-event hybrid API, and higher-order or
+precision-aware stiff follow-ups (`docs/STIFF.md`).
 
 ## Examples
 
@@ -541,10 +548,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.15.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.16.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.15.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.16.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -579,7 +586,8 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `adaptive_tests.blood`, `events_tests.blood`, `observe_tests.blood`, `dop853_tests.blood`,
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
-`segments_tests.blood`, `hybrid_robustness_tests.blood`, `dop853_hybrid_tests.blood`): 158 tests
+`segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
+`dop853_hybrid_tests.blood`): 164 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -594,8 +602,9 @@ Continue/Stop mixes, backward Reset, no-crossing parity, dense-stage and reset `
 accounting), configurable
 root-at-start probe and two-event product dispatch, the observer (`rk45_each`, `rk853_each`),
 requested-time sampling and its validation (`rk45_times`, `rk853_times` including dense-stage
-`nfev` accounting), dense segments (`rk45_segments` forward/backward/contiguity/vector
-states/exhaustion), N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
+`nfev` accounting), dense segments (`rk45_segments` and `rk853_segments`
+forward/backward/contiguity/vector states/exhaustion, DOP853 dense-stage `nfev` accounting),
+N-body acceleration/energy/orbit/momentum and allocation behavior, stiff
 linear/nonlinear/L-stable/Prothero-Robinson/particle cases plus single-precision direct and
 matrix-free paths with exact `nfev` and stop reasons,
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite

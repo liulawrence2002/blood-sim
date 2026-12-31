@@ -20,8 +20,8 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dopri853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
 | Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 and DOP853 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
-| Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`, `rk45_segments`, `locate_event`/`locate_event853` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
-| Backward time | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid`) | yes | yes | yes | yes | yes |
+| Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`, `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
+| Backward time | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`, `rk853_event`, `rk45_hybrid`, `rk853_hybrid`) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
 | Symplectic mechanics | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | - | - | symplectic Euler, RKN | symplectic methods | ARKODE `SPRKStep` |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, allocation-free) | - | - | - | separate `NBodySimulator` | - |
@@ -48,8 +48,9 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
   `integrate_n_steps`, `integrate_adaptive`, `integrate_times` and `integrate` with observer
   callbacks; dense output and controlled steppers are concepts, and symplectic Euler/RKN and
   Rosenbrock4/implicit Euler are provided. `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`
-  and `rk45_segments` are the small equivalents of observer, times-sampler and buffered-segment
-  drivers.
+  and `rk45_segments`/`rk853_segments` are the small equivalents of observer, times-sampler and
+  buffered-segment drivers (`rk853_segments` includes the three dense-stage evaluations per
+  accepted segment in `nfev`).
 - **DifferentialEquations.jl 8.1.2**: the largest solver suite (`Tsit5`, `Vern7`/`9`, `DOP853`,
   `Rodas5P`, `KenCarp4`, `Radau`, `BDF`, ...), with `ContinuousCallback` /
   `VectorContinuousCallback`, `DiscreteCallback`, `terminate!`, and `saveat`/`dense`/`tstops`.
