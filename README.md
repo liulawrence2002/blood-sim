@@ -217,11 +217,13 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
 - `InnerProduct` adds `dot`, precision hints with defaults (`krylov_tolerance()` at `1e-10`,
   overridden to `1e-5` for `f32`/`Vec2`/`Vec3`; `fd_relative()` at `sqrt(f64 eps)`, overridden
   to `sqrt(f32 eps)`; both delegated by `Particle<S>`), the `jvp` hook
-  `(f, t, y, f0, dt, v) -> (J v, calls)`, and the `precondition(r)` right-preconditioner hook
-  (identity for built-in states, delegated componentwise by `Particle<S>`). Built-in states call
-  the public `sim.finite_difference_jvp` helper; custom states can override `jvp` with an
-  analytic Jacobian product and report the field calls they make so `report.nfev` stays exact.
-  Override `precondition` with an approximate inverse to accelerate stiff matrix-free solves
+  `(f, t, y, f0, dt, v) -> (J v, calls)`, and right-preconditioner hooks `precondition(r)` and
+  `apply_preconditioner(f, t, y, f0, dt, a, r) -> (M^-1 r, calls)`. Built-in vector states
+  (`DVec2`, `DVec3`, `Vec2`, `Vec3`) use an automatic diagonal preconditioner built from
+  finite-difference Jacobian columns, with its extra `f` calls included in `report.nfev`;
+  scalars use identity and `Particle<S>` delegates `precondition` componentwise. Built-in states
+  call the public `sim.finite_difference_jvp` helper; custom states can override `jvp` with an
+  analytic Jacobian product and `precondition`/`apply_preconditioner` with an approximate inverse
   without changing the ODE solution. `Implicit<M>.factor` returns `(Option<M>, calls)` and
   `.solve` applies the factor. `ROS23_D` and `ROS23_E32` are the method constants.
 - `Ros23Step<S>` is `{ state, error, dt_next }`; `error <= 1.0` accepts the attempt.
@@ -232,10 +234,11 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   `Particle<S>` use the matrix-free path. Matrix-free tolerance and finite-difference steps
   follow `InnerProduct.krylov_tolerance()`/`fd_relative()`, with single-precision overrides;
   custom `InnerProduct.jvp` hooks can supply analytic Jacobian products and
-  `InnerProduct.precondition` hooks can supply right preconditioners. Built-in/automatic
-  preconditioners are future work. No dense output/events for ROS23 yet; higher-order stiff
-  methods are future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables
-  and references.
+  `InnerProduct.precondition`/`apply_preconditioner` hooks can supply right preconditioners;
+  built-in vector states get an automatic diagonal preconditioner while scalars use identity.
+  More advanced preconditioners, ROS23 dense output/events and higher-order stiff methods are
+  future work. See [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and
+  references.
 
 ## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
 
@@ -551,8 +554,8 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: stiff follow-ups such as built-in preconditioners, ROS23 dense
-output/events and higher-order methods (`docs/STIFF.md`).
+Next steps, in priority order: stiff follow-ups such as adaptive/full preconditioners, ROS23
+dense output/events and higher-order methods (`docs/STIFF.md`).
 
 ## Examples
 
@@ -568,10 +571,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.21.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.22.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.21.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.22.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -607,7 +610,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `hybrid_tests.blood`, `times_tests.blood`, `nbody_tests.blood`, `stiff_tests.blood`,
 `dop853_drivers_tests.blood`, `dop853_events_tests.blood`, `backward_events_tests.blood`,
 `segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
-`dop853_hybrid_tests.blood`): 178 tests
+`dop853_hybrid_tests.blood`): 179 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent

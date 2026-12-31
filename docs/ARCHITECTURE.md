@@ -217,16 +217,17 @@ finite non-negative values, and `nbody_accel` requires `i < bodies.len()`.
 
 ## Stiff solver (`stiff.blood`)
 
-`InnerProduct` adds `dot`, `krylov_tolerance()`/`fd_relative()`, `jvp` and `precondition` to
-`Space` for matrix-free Krylov operations; `Implicit<M>` factors and solves the shifted system
-`W = I - a J` (one factor reused by all three ROS23 stages; built-in for `f64`, `f32`, `DVec2`,
-`DVec3`, `Vec2`, `Vec3`, with FD Jacobian columns using `sqrt(f64 eps)` or `sqrt(f32 eps)` per
-precision). `ros23`/`ros23_step` use the direct factor; `ros23_jf`/`ros23_jf_step` use
-right-preconditioned BiCGSTAB with the trait's `jvp` hook for any `InnerProduct` state
-(built-ins call `finite_difference_jvp` and identity `precondition`; custom states can supply
-analytic products and approximate inverses), taking the inner residual tolerance and FD relative
-step from the trait (`1e-10`/`sqrt(f64 eps)` defaults, single-precision overrides for
-`f32`/`Vec2`/`Vec3`, delegated by `Particle<S>`). Both advance with the L-stable second-order formula and estimate error by
+`InnerProduct` adds `dot`, `krylov_tolerance()`/`fd_relative()`, `jvp`, `precondition` and
+`apply_preconditioner` to `Space` for matrix-free Krylov operations; `Implicit<M>` factors and
+solves the shifted system `W = I - a J` (one factor reused by all three ROS23 stages; built-in
+for `f64`, `f32`, `DVec2`, `DVec3`, `Vec2`, `Vec3`, with FD Jacobian columns using `sqrt(f64 eps)`
+or `sqrt(f32 eps)` per precision). `ros23`/`ros23_step` use the direct factor;
+`ros23_jf`/`ros23_jf_step` use right-preconditioned BiCGSTAB with the trait's `jvp` hook for
+any `InnerProduct` state (built-ins call `finite_difference_jvp`; built-in vectors use an
+automatic diagonal `apply_preconditioner` from FD Jacobian columns, scalars use identity, and
+custom states can supply analytic products and approximate inverses), taking the inner residual
+tolerance and FD relative step from the trait (`1e-10`/`sqrt(f64 eps)` defaults, single-precision
+overrides for `f32`/`Vec2`/`Vec3`, delegated by `Particle<S>`). Both advance with the L-stable second-order formula and estimate error by
 `(dt/6)(k1 - 2k2 + k3)` through `Space.scaled_error`. `Options.pi` selects the PI or I-only
 controller with exponent `-1/3`. The cores return the exact number of field evaluations so
 `Report.nfev` matches the calls (direct scalar attempt: time derivative + factor column + two

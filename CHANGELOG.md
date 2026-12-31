@@ -3,6 +3,18 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.22.0 - 2026-12-31
+
+### Added
+
+- Automatic diagonal matrix-free preconditioner for built-in vector states (`DVec2`, `DVec3`,
+  `Vec2`, `Vec3`) via `InnerProduct.apply_preconditioner(f, t, y, f0, dt, a, r)`: it estimates
+  diagonal Jacobian entries with `InnerProduct.jvp` on basis vectors and includes those extra
+  `f` calls in `report.nfev`. The default method delegates to `precondition(r)` with zero extra
+  calls; scalar built-ins use identity and `Particle<S>` delegates componentwise.
+- 1 new test in `src/tests/stiff_tests.blood` (179 total) covering the default identity path,
+  exact extra-call counts, and diagonal factors for `DVec2`, `DVec3` and `Vec2`.
+
 ## 0.21.0 - 2026-12-31
 
 ### Added

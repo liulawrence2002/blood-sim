@@ -242,6 +242,45 @@ test "matrix-free preconditioner hook is applied by ROS23" {
     assert calls == blocked.nfev
 }
 
+priv fn stiff_diag_2d(t: f64, y: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(-2.0 * y.x, -5.0 * y.y)
+}
+
+priv fn stiff_diag_3d(t: f64, y: math.DVec3) -> math.DVec3 {
+    math.DVec3.new(-2.0 * y.x, -5.0 * y.y, -10.0 * y.z)
+}
+
+priv fn stiff_diag_vec2(t: f64, y: math.Vec2) -> math.Vec2 {
+    math.Vec2.new(-2.0f32 * y.x, -5.0f32 * y.y)
+}
+
+test "stiff_inner_product applies automatic diagonal preconditioners" {
+    let (plain, plain_calls) = sim.InnerProduct.apply_preconditioner<f64>(stiff_double, 0.0, 1.0, 2.0, 0.01, 0.1, 3.0)
+    assert plain == 3.0 && plain_calls == 0u64
+
+    let y2 = math.DVec2.new(1.0, 2.0)
+    let a2 = 0.1
+    let (p2, c2) = sim.InnerProduct.apply_preconditioner<math.DVec2>(stiff_diag_2d, 0.0, y2, stiff_diag_2d(0.0, y2), 0.01, a2, math.DVec2.new(1.0, 1.0))
+    assert c2 == 2u64
+    assert near(p2.x, 1.0 / (1.0 + 2.0 * a2), 1.0e-4)
+    assert near(p2.y, 1.0 / (1.0 + 5.0 * a2), 1.0e-4)
+
+    let y3 = math.DVec3.new(1.0, 2.0, 3.0)
+    let a3 = 0.05
+    let (p3, c3) = sim.InnerProduct.apply_preconditioner<math.DVec3>(stiff_diag_3d, 0.0, y3, stiff_diag_3d(0.0, y3), 0.01, a3, math.DVec3.new(1.0, 1.0, 1.0))
+    assert c3 == 3u64
+    assert near(p3.x, 1.0 / (1.0 + 2.0 * a3), 1.0e-4)
+    assert near(p3.y, 1.0 / (1.0 + 5.0 * a3), 1.0e-4)
+    assert near(p3.z, 1.0 / (1.0 + 10.0 * a3), 1.0e-4)
+
+    let yv = math.Vec2.new(1.0, 2.0)
+    let av = 0.02
+    let (pv, cv) = sim.InnerProduct.apply_preconditioner<math.Vec2>(stiff_diag_vec2, 0.0, yv, stiff_diag_vec2(0.0, yv), 0.01, av, math.Vec2.new(1.0, 1.0))
+    assert cv == 2u64
+    assert near(pv.x.to_f64(), 1.0 / (1.0 + 2.0 * av), 5.0e-3)
+    assert near(pv.y.to_f64(), 1.0 / (1.0 + 5.0 * av), 5.0e-3)
+}
+
 test "stiff_inner_product jvp hook is used by matrix-free ROS23" {
     let (jp, cp) = sim.InnerProduct.jvp<f64>(stiff_double, 0.0, 1.0, 2.0, 0.01, 3.0)
     assert cp == 1u64 && near(jp, 6.0, 1.0e-4)
