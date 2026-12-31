@@ -57,9 +57,11 @@ pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64, pub de
 
 pub fn ros23_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn ros23<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn ros23_times<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 
 pub fn ros23_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn ros23_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 ```
 
 - **Direct path** (`ros23`, `ros23_step`): one FD Jacobian factor per step is reused by all
@@ -80,6 +82,12 @@ pub fn ros23_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Repor
 - Forward and backward time (`t1 < t0` works), zero span returns `y0` without calling `f`,
   `dt0`/`dt_max` and the automatic first step behave as in `rk45`, and accepted steps reuse the
   endpoint derivative `f2` (FSAL).
+- `ros23_times` and `ros23_jf_times` sample requested times from the accepted step's
+  `Ros23Dense` interpolant: times must be sorted in the integration direction and inside
+  `[t0, t1]` (otherwise `std.Malformed { at }`), duplicates are allowed, endpoint times use the
+  endpoints, several interior times in one accepted step cost no extra field calls, and a run
+  stopped early leaves later times unsampled. The loop, controllers, stop reasons and exact
+  `nfev` match `ros23`/`ros23_jf`.
 
 ## Diagnostics and stop reasons
 
@@ -131,8 +139,8 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
-- No event drivers, observers or requested-time sampling for ROS23 yet; dense output exists on
-  `Ros23Step.dense`.
+- Requested-time sampling is available through `ros23_times`/`ros23_jf_times`; terminal event
+  drivers and accepted-step observers for ROS23 remain future work.
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
 
 ## References

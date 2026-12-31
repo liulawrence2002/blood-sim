@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.25.0 - 2026-12-31
+
+### Added
+
+- ROS23 requested-time sampling: `ros23_times` (direct factor path) and `ros23_jf_times`
+  (matrix-free BiCGSTAB path) in `src/stiff.blood` integrate like `ros23`/`ros23_jf` and call
+  `on_sample(t, y)` at each requested time from the accepted step's cubic Hermite `Ros23Dense`
+  interpolant. Times must be sorted in the integration direction and inside `[t0, t1]` (else
+  `std.Malformed { at }`); duplicates are allowed, endpoints use the exact states, interior
+  samples cost no extra field evaluations, and exhausted runs leave later times unsampled.
+  `steps`, `rejected`, `nfev`, `stop` and `state` match the plain drivers.
+- 6 new tests in `src/tests/stiff_tests.blood` (187 total) covering direct and matrix-free
+  requested-time accuracy and driver parity, forward/backward runs with several times per step,
+  duplicates/empty times/zero span/validation, particle sampling, exhaustion and zero
+  allocation.
+
 ## 0.24.0 - 2026-12-31
 
 ### Added

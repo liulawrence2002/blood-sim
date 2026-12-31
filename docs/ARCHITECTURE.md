@@ -14,7 +14,7 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output
+  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output, requested-time sampling
   events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
@@ -235,9 +235,14 @@ controller with exponent `-1/3`. The cores return the exact number of field eval
 field evaluations = 4 calls for `f64`/`f32`; `DVec2`/`Vec2` 5, `DVec3`/`Vec3` 6; matrix-free
 counts each BiCGSTAB JVP). A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
-stage/error with a valid factor stops immediately (`NonFinite`). `docs/STIFF.md` records method
-notes, measured tables and limits (ROS23 dense output exists on `Ros23Step.dense`; event and
-sampling drivers and adaptive preconditioners are future work).
+stage/error with a valid factor stops immediately (`NonFinite`). `ros23_times`/`ros23_jf_times`
+mirror `ros23`/`ros23_jf` (same loop, controllers, stop reasons and exact `nfev`) and call
+`on_sample(t, y)` at requested times from `Ros23Dense`: times must be sorted in the integration
+direction inside `[t0, t1]` (else `std.Malformed { at }`), duplicates are allowed, endpoint
+times use the endpoints, interior samples cost no extra field evaluations, and an exhausted run
+leaves later times unsampled. `docs/STIFF.md` records method notes, measured tables and limits
+(ROS23 dense output and requested-time sampling exist; event drivers, accepted-step observers
+and adaptive preconditioners are future work).
 
 ## Benchmarks
 

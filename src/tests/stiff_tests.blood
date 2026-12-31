@@ -925,3 +925,173 @@ test "stiff_ros23_jf single-precision uses precision-aware FD and tolerance" {
     assert near(rot.state.x.to_f64(), std.f64.cos(1.0), 2.0e-3)
     assert near(rot.state.y.to_f64(), -std.f64.sin(1.0), 2.0e-3)
 }
+
+test "stiff_ros23_times samples requested times and matches ros23" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.ros23_times(stiff_prothero_1000, 0.0, 1.0, 1.0, options, [0.0, 0.25, 0.5, 1.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted && report.t == 1.0
+    assert ts.len() == 4u64
+    for i in 0..ts.len() {
+        assert near(ys[i], std.f64.cos(ts[i]), 1.0e-5)
+    }
+    let plain = sim.ros23(stiff_prothero_1000, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev && report.state == plain.state
+
+    // Non-autonomous nonlinear field: interior dense samples match the closed form.
+    let ft: Vec<f64> = [0.25, 0.75]
+    let fy: Vec<f64> = []
+    let forced = sim.ros23_times(stiff_forced, 0.0, 1.0, 1.0, options, [0.0, 0.25, 0.75, 1.0]) { t, y =>
+        assert t >= 0.0 && t <= 1.0
+        fy.push(y)
+    }?
+    assert forced.t == 1.0 && fy.len() == 4u64
+    for i in 0..ft.len() {
+        let exact = ft[i] - 1.0 + 2.0 * std.f64.exp(-ft[i])
+        assert near(fy[i + 1u64], exact, 1.0e-6)
+    }
+}
+
+test "stiff_ros23_times samples backward runs and multiple times inside one step" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt0: 0.5, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.ros23_times(stiff_ramp, 1.0, 1.0, 0.0, options, [1.0, 0.9, 0.7, 0.5, 0.4, 0.2, 0.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted && report.t == 0.0
+    assert ts.len() == 7u64
+    assert ts[0] == 1.0 && ts[6] == 0.0
+    for i in 0..ts.len() {
+        assert near(ys[i], 1.0 + 3.0 * (ts[i] - 1.0), 1.0e-10)
+    }
+    assert near(report.state, -2.0, 1.0e-10)
+    let plain = sim.ros23(stiff_ramp, 1.0, 1.0, 0.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev && report.state == plain.state
+}
+
+test "stiff_ros23_times handles duplicates, empty times, zero spans and validation" {
+    let options: sim.Options = sim.Options.default()
+    let seen: Vec<f64> = []
+    let dup = sim.ros23_times(stiff_forced, 0.0, 1.0, 0.5, options, [0.0, 0.0, 0.5, 0.5]) { t, _ =>
+        seen.push(t)
+    }?
+    assert !dup.exhausted && seen.len() == 4u64
+    assert seen[0] == 0.0 && seen[1] == 0.0 && seen[2] == 0.5 && seen[3] == 0.5
+
+    let none = sim.ros23_times(stiff_forced, 0.0, 1.0, 1.0, options, [], { _, _ => () })?
+    let plain = sim.ros23(stiff_forced, 0.0, 1.0, 1.0, options)
+    assert none.state == plain.state && none.steps == plain.steps && none.nfev == plain.nfev
+
+    let zero_seen: Vec<f64> = []
+    let zero = sim.ros23_times(stiff_forced, 2.0, 5.0, 2.0, options, [2.0, 2.0]) { t, y =>
+        assert t == 2.0 && y == 5.0
+        zero_seen.push(t)
+    }?
+    assert !zero.exhausted && zero.steps == 0u64 && zero.nfev == 0u64 && zero_seen.len() == 2u64
+
+    let unsorted = try {
+        let _ = sim.ros23_times(stiff_forced, 0.0, 1.0, 1.0, options, [0.0, 0.6, 0.4, 1.0], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert unsorted
+
+    let outside = try {
+        let _ = sim.ros23_times(stiff_forced, 0.0, 1.0, 1.0, options, [0.0, 1.5], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 1u64,
+    }
+    assert outside
+
+    let backward_order = try {
+        let _ = sim.ros23_times(stiff_forced, 1.0, 1.0, 0.0, options, [1.0, 0.5, 0.8], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert backward_order
+}
+
+test "stiff_ros23_jf_times samples matrix-free runs and matches ros23_jf" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-8, ..sim.Options.default() }
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let report = sim.ros23_jf_times(stiff_forced, 0.0, 1.0, 1.0, options, [0.0, 0.25, 0.75, 1.0]) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }?
+    assert !report.exhausted && report.t == 1.0 && ts.len() == 4u64
+    for i in 0..ts.len() {
+        let exact = ts[i] - 1.0 + 2.0 * std.f64.exp(-ts[i])
+        assert near(ys[i], exact, 1.0e-4)
+    }
+    let plain = sim.ros23_jf(stiff_forced, 0.0, 1.0, 1.0, options)
+    assert report.steps == plain.steps && report.rejected == plain.rejected
+    assert report.nfev == plain.nfev && report.state == plain.state
+
+    // Particle state has no Implicit impl, so this exercises the matrix-free sampler end to end.
+    let popts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-6, max_steps: 2000u64, ..sim.Options.default() }
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.ZERO)
+    let pcount: u64 = 0
+    let pr = sim.ros23_jf_times(stiff_damped_particle, 0.0, p0, 0.5, popts, [0.0, 0.25, 0.5]) { t, p =>
+        pcount += 1u64
+        assert p.pos.x > 0.0 && p.pos.x <= 1.0
+        assert t >= 0.0 && t <= 0.5
+    }?
+    assert !pr.exhausted && pcount == 3u64
+    let pplain = sim.ros23_jf(stiff_damped_particle, 0.0, p0, 0.5, popts)
+    assert pr.steps == pplain.steps && pr.rejected == pplain.rejected
+    assert pr.nfev == pplain.nfev && pr.state.pos.x == pplain.state.pos.x
+    assert pr.state.vel.y == pplain.state.vel.y
+
+    let bad = try {
+        let _ = sim.ros23_jf_times(stiff_forced, 0.0, 1.0, 1.0, options, [0.0, 0.5, 0.25], { _, _ => () })?
+        false
+    } catch {
+        std.Malformed { at } => at == 2u64,
+    }
+    assert bad
+}
+
+test "stiff_ros23_times leaves later times unsampled when the run exhausts" {
+    let options: sim.Options = sim.Options { dt0: 0.01, max_steps: 1u64, ..sim.Options.default() }
+    let seen: Vec<f64> = []
+    let report = sim.ros23_times(stiff_forced, 0.0, 1.0, 1.0, options, [0.0, 0.005, 0.5, 1.0]) { t, _ =>
+        seen.push(t)
+    }?
+    assert report.exhausted && report.steps == 1u64
+    assert seen.len() == 2u64
+    assert seen[0] == 0.0 && seen[1] == 0.005
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_times_once() -> f64 {
+    let a = try {
+        let r = sim.ros23_times(stiff_forced, 0.0, 1.0, 1.0, sim.Options.default(), [0.0, 0.5, 1.0], { _, _ => () })?
+        r.state
+    } catch {
+        std.Malformed { .. } => 0.0,
+    }
+    let b = try {
+        let r = sim.ros23_jf_times(stiff_forced, 0.0, 1.0, 1.0, sim.Options.default(), [0.0, 0.5, 1.0], { _, _ => () })?
+        r.state
+    } catch {
+        std.Malformed { .. } => 0.0,
+    }
+    a + b
+}
+
+test "stiff_ros23 times drivers allocate nothing" {
+    let v = stiff_times_once()
+    assert v > 0.0 && std.f64.is_finite(v)
+}
