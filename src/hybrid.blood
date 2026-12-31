@@ -13,7 +13,7 @@ pub enum EventAction<S> {
     Reset(S)
 }
 
-/// Final state of an `rk45_hybrid` run.
+/// Final state of an `rk45_hybrid` or `rk853_hybrid` run.
 @derive(Copy)
 pub struct HybridReport<S> {
     /// State at `t` (the event state on `Stop`, the reset state if a reset happened at `t1`,

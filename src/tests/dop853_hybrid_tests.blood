@@ -1,0 +1,169 @@
+/// Hermetic tests for hybrid callbacks on DOP853 dense output (`rk853_hybrid`).
+namespace sim.tests
+
+priv fn dop853_hybrid_ball_field(t: f64, s: math.DVec2) -> math.DVec2 {
+    math.DVec2.new(s.y, -0.5)
+}
+
+priv fn dop853_hybrid_ground(t: f64, s: math.DVec2) -> f64 { s.x }
+
+priv fn dop853_hybrid_time_event(t: f64, y: f64) -> f64 { t - 0.5 }
+
+priv fn dop853_hybrid_short_event(t: f64, y: f64) -> f64 { t * (t - 1.0e-5) }
+
+priv fn dop853_hybrid_continue(hit: sim.EventHit<f64>) -> sim.EventAction<f64> {
+    sim.EventAction.Continue
+}
+
+test "rk853_hybrid Stop matches rk853_event at the first crossing" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-12, ..sim.Options.default() }
+    let event_options = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(0.0, 10.0)
+    let terminal = sim.rk853_event(dop853_hybrid_ball_field, dop853_hybrid_ground, 0.0, start, 100.0, options, event_options)
+    let report = sim.rk853_hybrid(dop853_hybrid_ball_field, dop853_hybrid_ground, 0.0, start, 100.0, options, event_options) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert report.stopped && !report.exhausted
+    assert report.stop == sim.StopReason.Event
+    assert report.events == 1u64
+    assert report.t == terminal.t
+    assert report.state == terminal.state
+    assert report.g == terminal.g
+    assert report.steps == terminal.steps
+    assert report.rejected == terminal.rejected
+    assert report.dt_next == terminal.dt_next
+    // Starting at the ground (g(t0) == 0) makes rk853_hybrid build one dense probe on the
+    // first step: three extra field evaluations relative to the terminal driver.
+    assert report.nfev == terminal.nfev + 3u64
+    assert near(report.t, 40.0, 1.0e-9)
+}
+
+test "rk853_hybrid resets at repeated bounces" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-9, atol: 1.0e-11, dt_max: 5.0, ..sim.Options.default() }
+    let event_options = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let start = math.DVec2.new(0.0, 10.0)
+    let times: Vec<f64> = []
+    let impacts: Vec<f64> = []
+    let report = sim.rk853_hybrid(dop853_hybrid_ball_field, dop853_hybrid_ground, 0.0, start, 100.0, options, event_options) { hit =>
+        times.push(hit.t)
+        impacts.push(hit.state.y)
+        sim.EventAction.Reset(math.DVec2.new(0.0, -0.5 * hit.state.y))
+    }
+    assert !report.stopped && !report.exhausted
+    assert report.t == 100.0
+    assert report.events == times.len()
+    assert times.len() >= 3u64
+    assert near(times[0], 40.0, 1.0e-5)
+    assert near(times[1], 60.0, 1.0e-5)
+    assert near(times[2], 70.0, 1.0e-5)
+    assert near(impacts[0], -10.0, 1.0e-5)
+    assert near(impacts[1], -5.0, 1.0e-5)
+    assert near(impacts[2], -2.5, 1.0e-5)
+}
+
+test "rk853_hybrid supports Continue then Stop and exact nfev accounting" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-10, dt_max: 0.1, ..sim.Options.default() }
+    let hits: Vec<f64> = []
+    let report = sim.rk853_hybrid(zero_field, cos_event, 0.0, 0.0, 10.0, options, sim.EventOptions.default()) { hit =>
+        hits.push(hit.t)
+        if hits.len() == 1u64 {
+            sim.EventAction.Continue
+        } else {
+            sim.EventAction.Stop
+        }
+    }
+    assert report.stopped && report.stop == sim.StopReason.Event
+    assert report.events == 2u64 && hits.len() == 2u64
+    assert near(hits[0], std.f64.PI * 0.5, 1.0e-8)
+    assert near(hits[1], 3.0 * std.f64.PI * 0.5, 1.0e-8)
+
+    // Stop accounting: every call to f matches nfev, including dense-stage calls.
+    let calls: u64 = 0
+    let options2: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let rising = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let stopped_run = sim.rk853_hybrid({ (_t: f64, _y: f64) -> f64 => { calls += 1; 0.0 } }, dop853_hybrid_time_event, 0.0, 1.0, 1.0, options2, rising) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert stopped_run.stopped && stopped_run.stop == sim.StopReason.Event
+    assert near(stopped_run.t, 0.5, 1.0e-9)
+    assert calls == stopped_run.nfev
+    assert stopped_run.nfev > 0u64
+}
+
+test "rk853_hybrid configurable probe catches a short root" {
+    let options: sim.Options = sim.Options { dt0: 1.0, max_steps: 1u64, ..sim.Options.default() }
+    let rising = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let missed = sim.rk853_hybrid(zero_field, dop853_hybrid_short_event, 0.0, 0.0, 1.0, options, rising) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert !missed.stopped && missed.events == 0u64 && missed.nfev == 16u64
+
+    let small: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, probe: 1.0e-6, ..sim.EventOptions.default() }
+    let caught = sim.rk853_hybrid(zero_field, dop853_hybrid_short_event, 0.0, 0.0, 1.0, options, small) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert caught.stopped && caught.events == 1u64
+    assert caught.stop == sim.StopReason.Event
+    assert near(caught.t, 1.0e-5, 1.0e-9)
+    assert caught.nfev == 16u64
+}
+
+test "rk853_hybrid supports backward Stop and Reset" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let rising = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let stopped = sim.rk853_hybrid(zero_field, dop853_hybrid_time_event, 1.0, 1.0, 0.0, options, rising) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert stopped.stopped && stopped.stop == sim.StopReason.Event
+    assert stopped.events == 1u64
+    assert near(stopped.t, 0.5, 1.0e-9)
+    assert stopped.state == 1.0
+
+    let reset = sim.rk853_hybrid(zero_field, dop853_hybrid_time_event, 1.0, 1.0, 0.0, options, rising) { _hit =>
+        sim.EventAction.Reset(42.0)
+    }
+    assert !reset.stopped && !reset.exhausted
+    assert reset.stop == sim.StopReason.ReachedEnd
+    assert reset.events == 1u64
+    assert reset.t == 0.0 && reset.state == 42.0
+}
+
+test "rk853_hybrid matches rk853 when no event fires" {
+    let options: sim.Options = sim.Options { rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let start = math.DVec2.new(1.0, 0.0)
+    let plain = sim.rk853(oscillator_field, 0.0, start, 2.0, options)
+    let quiet = sim.rk853_hybrid(oscillator_field, { (_t: f64, _y: math.DVec2) -> f64 => 1.0 }, 0.0, start, 2.0, options, sim.EventOptions.default()) { _hit =>
+        sim.EventAction.Stop
+    }
+    assert !quiet.stopped && !quiet.exhausted && quiet.events == 0u64
+    assert quiet.stop == plain.stop && quiet.steps == plain.steps
+    assert quiet.rejected == plain.rejected && quiet.nfev == plain.nfev
+    assert quiet.state == plain.state && quiet.t == plain.t && quiet.dt_next == plain.dt_next
+}
+
+test "rk853_hybrid Reset reinitialises the derivative and counts every call" {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, rtol: 1.0e-9, atol: 1.0e-11, ..sim.Options.default() }
+    let rising = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let calls: u64 = 0
+    let report = sim.rk853_hybrid({ (_t: f64, _y: f64) -> f64 => { calls += 1; 0.0 } }, { (t: f64, y: f64) -> f64 => t - 0.1 + y - 1.0 }, 0.0, 1.0, 0.4, options, rising) { _hit =>
+        sim.EventAction.Reset(2.0)
+    }
+    assert !report.stopped && !report.exhausted && report.stop == sim.StopReason.ReachedEnd
+    assert report.events == 1u64 && report.state == 2.0 && report.t == 0.4
+    // One attempt per accepted step, exactly one candidate crossing builds the dense
+    // interpolant (+3), and the Reset re-evaluates the derivative (+1).
+    assert report.nfev == 1u64 + 12u64 * (report.steps + report.rejected) + 3u64 + 1u64
+    assert calls == report.nfev
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dop853_hybrid_run_once() -> f64 {
+    let options: sim.Options = sim.Options { dt0: 0.2, dt_max: 0.2, ..sim.Options.default() }
+    let rising = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let r = sim.rk853_hybrid(zero_field, dop853_hybrid_time_event, 0.0, 1.0, 1.0, options, rising, dop853_hybrid_continue)
+    r.events.to_f64() + r.t
+}
+
+test "rk853_hybrid allocates nothing" {
+    assert dop853_hybrid_run_once() > 0.0
+}

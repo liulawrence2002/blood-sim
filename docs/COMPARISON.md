@@ -16,9 +16,9 @@ runs under Blood's `Space` trait with no allocation.
 | Controller | PI (default) or I, Hairer-style initial step, `dt0` override | I-controller + initial-step heuristic | PI beta, auto `h` | controlled RK steppers | adaptive controllers | pluggable `SUNAdaptController` |
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dop853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
-| Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
+| Events / root finding | terminal events on DOPRI5 and DOP853 dense output; hybrid Continue/Stop/Reset on DOPRI5 and DOP853 | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
 | Output / observer | `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times`, `rk45_segments`, `locate_event` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
-| Backward time | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`, `rk45_hybrid`; `rk853_event` forward-only) | yes | yes | yes | yes | yes |
+| Backward time | yes (`rk45`, `rk853`, observers/samplers, `rk45_event`, `rk45_hybrid`, `rk853_hybrid`; `rk853_event` forward-only) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
 | Symplectic mechanics | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | - | - | symplectic Euler, RKN | symplectic methods | ARKODE `SPRKStep` |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, allocation-free) | - | - | - | separate `NBodySimulator` | - |
@@ -32,8 +32,8 @@ runs under Blood's `Space` trait with no allocation.
   `src/dop853.blood`). SciPy reports events as zeros of a continuous `event(t, y)` with
   `terminal` and `direction`, located on the dense solution; `sim.locate_event` / `rk45_event`
   and `sim.locate_event853` / `rk853_event` follow the same shape for the DOPRI5 and DOP853
-  dense outputs, and `rk45_hybrid` adds state resets on DOPRI5. Stiff methods (`Radau`, `BDF`,
-  `LSODA`) need Jacobians and linear solves.
+  dense outputs, and `rk45_hybrid`/`rk853_hybrid` add state resets on DOPRI5 and DOP853. Stiff
+  methods (`Radau`, `BDF`, `LSODA`) need Jacobians and linear solves.
 - **Rust `ode_solvers` 0.6.3**: exposes `Rk4`, `Dopri5`, `Dopri853` with dense output orders 4 and
   7, a PI controller (`beta = 0.04` for Dopri5), `OutputType::{Dense, Sparse}`, and a
   `Result<Stats, IntegrationError>` return. `sim` mirrors the method set (minus Dop853's full
@@ -41,13 +41,14 @@ runs under Blood's `Space` trait with no allocation.
 - **Boost.Odeint**: separates steppers from `integrate_const`, `integrate_n_steps`,
   `integrate_adaptive`, `integrate_times` and `integrate` with observer callbacks; dense output
   and controlled steppers are concepts, and symplectic Euler/RKN and Rosenbrock4/implicit Euler
-  are provided. `rk45_each` is the small equivalent of an observer driver; `sim` does not yet
-  offer a `times` sampler or buffered output.
+  are provided. `rk45_each`/`rk853_each`, `rk45_times`/`rk853_times` and `rk45_segments` are the
+  small equivalents of observer, times-sampler and buffered-segment drivers.
 - **DifferentialEquations.jl**: the largest solver suite (`Tsit5`, `Vern7`/`9`, `DOP853`,
   `Rodas5P`, `KenCarp4`, ...), with `ContinuousCallback` / `VectorContinuousCallback`,
-  `terminate!`, and `saveat`/`dense`. `sim.rk45_hybrid` covers single-event state resets
-  (`Continue`/`Stop`/`Reset`) with a configurable root-at-start probe; multiple event functions
-  use a documented product-event callback shape rather than a first-class vector callback API.
+  `terminate!`, and `saveat`/`dense`. `sim.rk45_hybrid` and `sim.rk853_hybrid` cover single-event
+  state resets (`Continue`/`Stop`/`Reset`) with a configurable root-at-start probe; multiple
+  event functions use a documented product-event callback shape rather than a first-class vector
+  callback API.
 - **SUNDIALS CVODE/ARKODE**: the stiff reference. CVODE uses variable-order BDF/Adams with
   Newton iterations and preconditioned Krylov or direct linear solvers; ARKODE adds
   explicit/implicit-EXplicit Runge-Kutta, `SPRKStep` for symplectic systems, rootfinding and

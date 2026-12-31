@@ -17,23 +17,23 @@
 | 0.10.0 | Backward event and hybrid runs (`rk45_event`, `rk45_hybrid`, backward `locate_event`/`locate_event853`) with time-based `Direction` and signed reset steps |
 | 0.11.0 | `rk45_segments`: per-step quartic `Dense<S>` callbacks for buffering/plotting, contiguous forward/backward segments, zero-allocation |
 | 0.12.0 | Hybrid robustness: configurable `EventOptions.probe` for root-at-start arcs and documented two-event product callback shape |
+| 0.13.0 | DOP853 hybrid callbacks: `rk853_hybrid` Continue/Stop/Reset on `Dense853` with lazy dense-stage accounting, backward runs and configurable probe |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Hybrid callbacks for DOP853.** Continue/Stop/Reset state resets on `Dense853` events.
-2. **Backward events on DOP853.** Extend `rk853_event` to `t1 < t0` with the time-based
+1. **Backward events on DOP853.** Extend `rk853_event` to `t1 < t0` with the time-based
    `Direction` contract now used by the DOPRI5 helpers.
-3. **DOP853 dense segments.** A `rk853_segments` analogue that builds the degree-7 interpolant
+2. **DOP853 dense segments.** A `rk853_segments` analogue that builds the degree-7 interpolant
    per accepted segment and accounts for its three extra field evaluations in `nfev`.
-4. **First-class multi-event hybrid API.** Replace the documented product-event pattern with a
+3. **First-class multi-event hybrid API.** Replace the documented product-event pattern with a
    bounded multi-event driver that keeps an independent direction and probe state per event.
-5. **Stiff follow-ups.** `Implicit` impls for `f32`/`Vec2`/`Vec3`, precision-aware inner
+4. **Stiff follow-ups.** `Implicit` impls for `f32`/`Vec2`/`Vec3`, precision-aware inner
    tolerance and preconditioning, user-supplied Jacobian/JVP, ROS23 dense output/events, and
    higher-order stiff methods (Radau/Rodas) later.
-6. **Benchmark baselines.** Record `blood bench --save` baselines for the `sim.bench_*` suite in
+5. **Benchmark baselines.** Record `blood bench --save` baselines for the `sim.bench_*` suite in
    CI or release notes so regressions are visible.
 
 ## Non-goals for now

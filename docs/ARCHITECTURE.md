@@ -17,6 +17,7 @@ src/                   library modules, all in namespace sim
   stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB)
   events.blood           terminal event location and rk45_event, plus locate_event853 / rk853_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid callbacks
+  dop853_hybrid.blood    rk853_hybrid Continue/Stop/Reset callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
   segments.blood         rk45_segments per-step Dense<S> callbacks for buffering/plotting
@@ -94,10 +95,11 @@ controller.
   and the offending attempt counted as rejected; `t`/`state` stay at the last accepted point.
 - **Controller history**: rejected attempts reset `err_prev` to zero and retry with I-only
   control; accepted attempts pass their scaled error forward.
-- **Backward time**: `rk45`, `rk45_each`, `rk853` and the step functions accept negative `dt`;
-  `dt_next` is signed and steering follows the interval direction. `rk45_event`, `rk45_hybrid`
-  and the `locate_event` / `locate_event853` dense-step locators support backward steps; only
-  `rk853_event` remains forward-only (`t1 >= t0`).
+- **Backward time**: `rk45`, `rk45_each`, `rk853`, `rk853_each`, `rk853_times` and the step
+  functions accept negative `dt`; `dt_next` is signed and steering follows the interval
+  direction. `rk45_event`, `rk45_hybrid`, `rk853_hybrid` and the `locate_event` /
+  `locate_event853` dense-step locators support backward steps; only `rk853_event` remains
+  forward-only (`t1 >= t0`).
 
 ## Event and hybrid semantics
 
@@ -112,8 +114,8 @@ controller.
   end) using the same predicate. `rk45_event` and `rk45_hybrid` run with signed `h`, `sgn`, and
   `left = (t1 - t) * sgn`; a `Reset` caps its signed step magnitude by `|t1 - t_event|`.
 - `EventOptions.tol` is the bracket width in time, not a bound on event-time error. Event-time
-  accuracy is limited by the `O(dt^5)` (DOPRI5) interpolation error; rejected attempts never call
-  `event`.
+  accuracy is limited by the dense interpolant's error (`O(dt^5)` for DOPRI5, degree-7 for
+  DOP853); rejected attempts never call `event`.
 - `rk45_hybrid` calls `on_event` for the first qualifying root in the accepted step. `Continue`
   finishes the step and uses the endpoint `g` for the next step's start, so the same root is not
   re-tested. `Stop` returns the dense event state with `stop = Event`. `Reset(new_state)` sets the
@@ -137,6 +139,16 @@ controller.
   builds `dop853_dense` (3 extra evaluations) and includes them in `nfev` (`+3`).
   `rk853_event` is forward-only (`t1 >= t0`); `locate_event853` accepts forward and backward
   dense steps with the same time-based `Direction` rule as `locate_event`.
+- **DOP853 hybrid** (`dop853_hybrid.blood`): `rk853_hybrid` reuses `EventAction`/`HybridReport`
+  and the same `Direction`/`EventOptions`/root-at-start-probe/backward/`Reset` contracts as
+  `rk45_hybrid` on `Dense853`. It mirrors the `rk853` loop (`dop853_core`, 12 calls per attempt,
+  PI/I, Hairer first step, signed steps) and matches `rk853` when no crossing occurs. It builds
+  `dop853_dense` lazily: three extra evaluations are added to `nfev` on each accepted step that
+  needs the interpolant (a candidate crossing, or a root-at-start probe), never on rejected
+  attempts. A `Reset` recomputes `k1 = f(t_event, new_state)` (+1 in `nfev`) and reinitialises
+  the PI error history; `Stop`/`Continue` reuse the step's interpolant. A run starting on a root
+  therefore spends one probe's three extra evaluations relative to `rk853_event` on the same
+  path.
 
 ## Requested-time sampling (`rk45_times`)
 

@@ -1,0 +1,186 @@
+/// Hybrid event callbacks on DOP853 dense output (Continue / Stop / Reset).
+namespace sim
+
+// Locate a qualifying root in one DOP853 dense step between `theta_lo` (with value `g_lo`) and
+// 1, using time-based direction and the step's integration order.
+priv fn hybrid_locate853<S: Space + Copy>(
+    dense: Dense853<S>,
+    event: (f64, S) -> f64,
+    t: f64,
+    dt: f64,
+    theta_lo: f64,
+    g_lo: f64,
+    event_options: EventOptions,
+) -> Option<EventHit<S>> {
+    let forward = dt > 0.0
+    let g1 = event(t + dt, dense.eval(1.0))
+    if !crossed_step(g_lo, g1, event_options.direction, forward) {
+        return .None
+    }
+    if g1 == 0.0 {
+        let state = dense.eval(1.0)
+        return .Some(EventHit { t: t + dt, state, g: g1 })
+    }
+    let theta = loop (
+        i: u32 = 0u32,
+        lo: f64 = theta_lo,
+        hi: f64 = 1.0,
+        glo: f64 = g_lo,
+    ) {
+        if i >= event_options.max_iter || (hi - lo) * std.f64.abs(dt) <= event_options.tol {
+            break 0.5 * (lo + hi)
+        }
+        let mid = 0.5 * (lo + hi)
+        if mid <= lo || mid >= hi {
+            break mid
+        }
+        let gm = event(t + mid * dt, dense.eval(mid))
+        if gm == 0.0 {
+            break mid
+        }
+        if crossed_step(glo, gm, event_options.direction, forward) {
+            continue(i + 1u32, lo, mid, glo)
+        }
+        continue(i + 1u32, mid, hi, gm)
+    }
+    let state = dense.eval(theta)
+    let hit_t = t + theta * dt
+    let g = event(hit_t, state)
+    .Some(EventHit { t: hit_t, state, g })
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with DOP853, calling `on_event` at every
+/// qualifying zero crossing of `event(t, y)` and acting on its answer.
+///
+/// DOP853 counterpart of `rk45_hybrid`: same `Options`, `EventOptions` (including
+/// `probe`), `EventAction`, `HybridReport`, `Direction` (defined with respect to increasing
+/// time), `t0` suppression, root-at-start probe, backward runs and signed `Reset` step cap.
+/// Without a crossing it matches `rk853` (`state`, `steps`, `rejected`, `dt_next`, `stop`,
+/// `nfev`). When a candidate crossing needs the degree-7 interpolant, `dop853_dense` is built
+/// (three extra evaluations of `f`, included in `nfev`); a step whose start is a root also needs
+/// the interpolant for the probe, while rejected attempts never build it. A `Reset`
+/// re-evaluates `f(t_event, new_state)` for FSAL (+1 call); a root at the endpoint is handled by
+/// the normal crossing branch with the dense interpolant.
+///
+/// Multiple event functions use the same documented product-event shape as `rk45_hybrid`:
+/// combine them into one scalar event and dispatch inside `on_event`.
+///
+/// Requires finite `t0`, `t1`, `t1 - t0`, `rtol`, `atol`, `dt_max` and `dt0`, with
+/// `rtol > 0.0`, `atol > 0.0`, `dt_max >= 0.0`, `dt0 >= 0.0`, `max_steps > 0`, finite positive
+/// `event_options.tol`, finite `event_options.probe` in `(0, 1)` and positive
+/// `event_options.max_iter` (violations trap `requires_violation`).
+pub fn rk853_hybrid<S: Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+    on_event: (EventHit<S>) -> EventAction<S>,
+) -> HybridReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && finite(event_options.probe) && event_options.probe > 0.0 && event_options.probe < 1.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return HybridReport {
+            state: y0,
+            t: t1,
+            g,
+            steps: 0,
+            rejected: 0,
+            events: 0,
+            dt_next: 0.0,
+            stopped: false,
+            exhausted: false,
+            stop: StopReason.ReachedEnd,
+            nfev: 0u64,
+        }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let k0 = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, k0, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        k1: S = k0,
+        g_prev: f64 = g0,
+        events: u64 = 0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let core = dop853_core(f, t, y, h, k1, options, err_prev)
+        let used = nfev + 12u64
+        if !std.f64.is_finite(core.error) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, dt_next: core.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if core.error <= 1.0 {
+            let next_dt = cap_step(core.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, core.state)
+            let hit: Option<EventHit<S>> = if g_prev == 0.0 {
+                let dense = dop853_dense(f, t, y, h, core.state, core.ks)
+                used += 3u64
+                let probe = event_options.probe
+                let gp = event(t + probe * h, dense.eval(probe))
+                if crossed_step(gp, g_end, event_options.direction, forward) {
+                    hybrid_locate853(dense, event, t, h, probe, gp, event_options)
+                } else {
+                    .None
+                }
+            } else if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let dense = dop853_dense(f, t, y, h, core.state, core.ks)
+                used += 3u64
+                locate_event853(dense, event, t, h, event_options)
+            } else {
+                .None
+            }
+            if hit is .Some(point) {
+                let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
+                if action is .Stop {
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+                if action is .Reset(new_state) {
+                    let remaining = t1 - point.t
+                    let magnitude = std.f64.min(std.f64.abs(next_dt), std.f64.abs(remaining))
+                    let rd0 = magnitude * sgn
+                    let rd = if rd0 == 0.0 || point.t + rd0 == point.t { remaining } else { rd0 }
+                    let k_new = f(point.t, new_state)
+                    let g_new = event(point.t, new_state)
+                    continue(point.t, new_state, rd, steps + 1, rejected, k_new, g_new, events + 1, 0.0, used + 1u64)
+                }
+                // Continue: finish the accepted step with its endpoint g as the next start.
+                if last {
+                    break HybridReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                }
+                continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, events + 1, core.error, used)
+            }
+            if last {
+                break HybridReport { state: core.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, core.state, next_dt, steps + 1, rejected, core.ks[12], g_end, events, core.error, used)
+        }
+        continue(t, y, core.dt_next, steps, rejected + 1, k1, g_prev, events, 0.0, used)
+    }
+}

@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.13.0 - 2026-12-30
+
+### Added
+
+- `rk853_hybrid` in `src/dop853_hybrid.blood`: DOP853 counterpart of `rk45_hybrid` with
+  `Continue`/`Stop`/`Reset` callbacks on `Dense853`, reusing `EventAction`/`HybridReport`,
+  `Direction`, `EventOptions` (including `probe`) and `StopReason`. Supports forward and backward
+  runs, multi-event product dispatch, root-at-start probing and signed `Reset` step caps.
+- Exact `nfev`: 12 calls per attempt like `rk853`, +3 only on accepted steps that build the
+  degree-7 interpolant (candidate crossing or root-at-start probe), +1 on `Reset` derivative
+  re-evaluation; rejected attempts never build the interpolant. Without crossings the report
+  matches `rk853`.
+- 8 new tests in `src/tests/dop853_hybrid_tests.blood` (150 total) covering terminal parity and
+  dense-stage accounting, repeated bounces, Continue/Stop, short-root probe configurability,
+  backward Stop/Reset, no-crossing parity with `rk853`, Reset call accounting and zero-allocation.
+
 ## 0.12.0 - 2026-12-30
 
 ### Added

@@ -33,9 +33,9 @@ blood bench -k bench_ --samples 3 --warmup-ms 50 --min-ms 50
   limits live in `docs/STIFF.md`.
 - `adaptive.blood` owns `Options`, `Report`, `StopReason`, `step_factor`, `first_step`,
   `cap_step`, `rk45_attempt` and the DOPRI5 driver. `observe.blood`, `times.blood`,
-  `events.blood` (DOPRI5 and DOP853 event helpers), `hybrid.blood`, `stiff.blood` and
-  `dop853.blood` reuse those private helpers; signature changes must update every caller and all
-  driver tests.
+  `events.blood` (DOPRI5 and DOP853 event helpers), `hybrid.blood`, `dop853_hybrid.blood`,
+  `stiff.blood` and `dop853.blood` reuse those private helpers; signature changes must update
+  every caller and all driver tests.
 - `docs/ARCHITECTURE.md` documents the shared helper contracts and driver invariants. Keep it
   current when you change them.
 - `examples/` is a separate workspace member with its own `package.blood`; examples depend on
