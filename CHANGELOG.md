@@ -3,6 +3,21 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.31.0 - 2027-01-01
+
+### Added
+
+- Dense-output segments for all four stiff drivers: `ros23_segments`, `ros23_jf_segments`,
+  `ros23_ap_segments` in `src/stiff.blood` and `rodas4_segments` in `src/segments.blood` emit
+  `(t, h, Ros23Dense<S>)` per accepted step (forward/backward, contiguous signed segments ending
+  at `t1`, no callbacks on rejection or zero span, early stop ends at `report.t`). The cubic
+  Hermite interpolant reuses the step's endpoint states and derivatives, so `nfev`, `steps`,
+  `rejected`, `state` and `stop` match the plain drivers with no extra field calls.
+- 4 new tests in `src/tests/stiff_segments_tests.blood` (211 total) covering forward/backward
+  contiguity, closed-form dense accuracy, exact driver parity for all four paths, zero span,
+  exhaustion, vector states and zero allocation; docs updated; SIM-029 opened for stiff hybrid
+  callbacks.
+
 ## 0.30.0 - 2027-01-01
 
 ### Added

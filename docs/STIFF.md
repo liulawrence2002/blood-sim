@@ -122,6 +122,9 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   rejected attempts and failed factors are not reported, and a run stopped early reports only
   the accepted steps before the stop. Zero span calls `on_step(t0, y0)` once with `nfev = 0`;
   a no-op observer matches `ros23`/`ros23_jf` in all report fields.
+- `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments` and `rodas4_segments` emit
+  `(t, h, Ros23Dense<S>)` per accepted step for buffering or plotting, with the same contiguous
+  segment contract as `rk45_segments`/`rk853_segments` and no extra field calls.
 - `ros23_ap_each`, `ros23_ap_times` and `ros23_ap_event` extend the observer, requested-time
   sampling and terminal-event contracts to the adaptive-preconditioned path, reusing the same
   `Ros23Dense` interpolant, validation and `nfev` accounting as `ros23_jf_each`,

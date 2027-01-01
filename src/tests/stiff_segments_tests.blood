@@ -1,0 +1,117 @@
+/// Hermetic tests for stiff dense-output segments (`ros23_segments`, `ros23_jf_segments`,
+/// `ros23_ap_segments`, `rodas4_segments`).
+namespace sim.tests
+
+priv fn stiff_segments_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn stiff_segments_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+test "ros23_segments emits contiguous forward segments with exact nfev parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, dt_max: 0.1, ..sim.Options.default() }
+    let starts: Vec<f64> = []
+    let widths: Vec<f64> = []
+    let dense: Vec<sim.Ros23Dense<f64>> = []
+    let calls: u64 = 0
+    let rep = sim.ros23_segments({ t, y => { calls += 1; stiff_segments_forced(t, y) } }, 0.0, 1.0, 1.0, opts) { t, h, d =>
+        starts.push(t)
+        widths.push(h)
+        dense.push(d)
+    }
+    let plain = sim.ros23(stiff_segments_forced, 0.0, 1.0, 1.0, opts)
+    assert rep.steps == plain.steps && rep.rejected == plain.rejected
+    assert rep.nfev == plain.nfev && rep.state == plain.state && rep.stop == plain.stop
+    assert calls == rep.nfev
+    assert starts.len() == rep.steps && widths.len() == rep.steps && dense.len() == rep.steps
+    assert starts[0] == 0.0
+    for i in 0..starts.len() {
+        let t = starts[i]
+        let h = widths[i]
+        assert h > 0.0
+        if i > 0u64 {
+            assert near(t, starts[i - 1u64] + widths[i - 1u64], 1.0e-14)
+        }
+        assert near(dense[i].eval(0.0), stiff_segments_exact(t), 1.0e-4)
+        assert near(dense[i].eval(0.5), stiff_segments_exact(t + 0.5 * h), 1.0e-4)
+        assert near(dense[i].eval(1.0), stiff_segments_exact(t + h), 1.0e-4)
+    }
+    assert near(starts[starts.len() - 1u64] + widths[widths.len() - 1u64], 1.0, 1.0e-14)
+}
+
+test "stiff segments cover all four drivers with parity and backward orientation" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, dt_max: 0.1, ..sim.Options.default() }
+    let count_jf: u64 = 0
+    let rep_jf = sim.ros23_jf_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => count_jf += 1u64 }
+    let plain_jf = sim.ros23_jf(stiff_segments_forced, 0.0, 1.0, 1.0, opts)
+    assert rep_jf.steps == plain_jf.steps && rep_jf.nfev == plain_jf.nfev
+    assert rep_jf.state == plain_jf.state && count_jf == rep_jf.steps
+
+    let count_ap: u64 = 0
+    let rep_ap = sim.ros23_ap_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => count_ap += 1u64 }
+    let plain_ap = sim.ros23_ap(stiff_segments_forced, 0.0, 1.0, 1.0, opts)
+    assert rep_ap.steps == plain_ap.steps && rep_ap.nfev == plain_ap.nfev
+    assert rep_ap.state == plain_ap.state && count_ap == rep_ap.steps
+
+    let count_r4: u64 = 0
+    let rep_r4 = sim.rodas4_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => count_r4 += 1u64 }
+    let plain_r4 = sim.rodas4(stiff_segments_forced, 0.0, 1.0, 1.0, opts)
+    assert rep_r4.steps == plain_r4.steps && rep_r4.nfev == plain_r4.nfev
+    assert rep_r4.state == plain_r4.state && count_r4 == rep_r4.steps
+
+    let back_starts: Vec<f64> = []
+    let back_dense: Vec<sim.Ros23Dense<f64>> = []
+    let back = sim.rodas4_segments(stiff_segments_forced, 1.0, stiff_segments_exact(1.0), 0.0, opts) { t, _, d =>
+        back_starts.push(t)
+        back_dense.push(d)
+    }
+    assert back.stop == sim.StopReason.ReachedEnd && back.t == 0.0 && back.steps > 1u64
+    assert near(back.state, 1.0, 1.0e-4)
+    assert back_starts.len() == back.steps && back_starts[0] == 1.0
+    for i in 0..back_starts.len() {
+        assert near(back_dense[i].eval(0.0), stiff_segments_exact(back_starts[i]), 1.0e-5)
+        assert near(back_dense[i].eval(1.0), stiff_segments_exact(back_starts[i] + back_dense[i].dt), 1.0e-5)
+    }
+    assert near(back_starts[back_starts.len() - 1u64] + back_dense[back_dense.len() - 1u64].dt, 0.0, 1.0e-14)
+}
+
+test "stiff segments handle zero span, exhaustion and vector states" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, ..sim.Options.default() }
+    let zero_calls: u64 = 0
+    let z1 = sim.ros23_segments(stiff_segments_forced, 2.0, 5.0, 2.0, opts) { _, _, _ => zero_calls += 1u64 }
+    let z2 = sim.ros23_jf_segments(stiff_segments_forced, 2.0, 5.0, 2.0, opts) { _, _, _ => zero_calls += 1u64 }
+    let z3 = sim.ros23_ap_segments(stiff_segments_forced, 2.0, 5.0, 2.0, opts) { _, _, _ => zero_calls += 1u64 }
+    let z4 = sim.rodas4_segments(stiff_segments_forced, 2.0, 5.0, 2.0, opts) { _, _, _ => zero_calls += 1u64 }
+    assert zero_calls == 0u64
+    assert z1.nfev == 0u64 && z2.nfev == 0u64 && z3.nfev == 0u64 && z4.nfev == 0u64
+    assert z1.state == 5.0 && z4.state == 5.0
+
+    let tiny: sim.Options = sim.Options { dt0: 0.01, max_steps: 1u64, ..sim.Options.default() }
+    let ends: Vec<f64> = []
+    let short = sim.ros23_segments(stiff_segments_forced, 0.0, 1.0, 1.0, tiny) { t, h, _ => ends.push(t + h) }
+    assert short.exhausted && ends.len() == short.steps && ends.len() <= 1u64
+    if ends.len() == 1u64 {
+        assert ends[0] == short.t
+    }
+
+    let vec_opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.05, ..sim.Options.default() }
+    let vec_seen: Vec<sim.Ros23Dense<math.DVec2>> = []
+    let vec_rep = sim.rodas4_segments(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 1.0, vec_opts) { _, _, d => vec_seen.push(d) }
+    assert vec_rep.stop == sim.StopReason.ReachedEnd && vec_seen.len() == vec_rep.steps
+    let mid = vec_seen[0].eval(0.5)
+    let exact_mid = stiff_exact_2d(vec_seen[0].dt * 0.5)
+    assert near(mid.x, exact_mid.x, 1.0e-4) && near(mid.y, exact_mid.y, 1.0e-4)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_segments_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.05, ..sim.Options.default() }
+    let a = sim.ros23_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => {} }.state
+    let b = sim.ros23_jf_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => {} }.state
+    let c = sim.ros23_ap_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => {} }.state
+    let d = sim.rodas4_segments(stiff_segments_forced, 0.0, 1.0, 1.0, opts) { _, _, _ => {} }.state
+    a + b + c + d
+}
+
+test "stiff segment drivers allocate nothing" {
+    let v = stiff_segments_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

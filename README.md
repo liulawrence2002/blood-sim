@@ -31,7 +31,7 @@ Built and tested with Blood `0.0.30`.
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
-| `segments.blood` | `rk45_segments`, `rk853_segments` (per-step dense interpolant segments for buffering or plotting) |
+| `segments.blood` | `rk45_segments`, `rk853_segments`, `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments` (per-step dense interpolant segments for buffering or plotting) |
 | `mechanics.blood` | `Particle<S>` (`pos`, `vel`), `Particle.at/new/derivative/kinetic_energy/hermite`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step` |
 | `nbody.blood` | `Body<S>`, `Body.at/new`, `nbody_accel`, `nbody_step`, `nbody_energy` (pairwise gravity, softening, leapfrog) |
 | `bench.blood` | `bench_*` entry points for `blood bench` |
@@ -599,10 +599,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.30.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.31.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.30.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.31.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)

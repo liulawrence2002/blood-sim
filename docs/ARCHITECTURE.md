@@ -20,7 +20,7 @@ src/                   library modules, all in namespace sim
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
-  segments.blood         rk45_segments / rk853_segments per-step Dense<S> / Dense853<S> callbacks for buffering/plotting
+  segments.blood         rk45_segments / rk853_segments / stiff segments per-step Dense<S>, Dense853<S>, Ros23Dense<S> callbacks for buffering/plotting
   mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Hermite interpolation
   nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
   bench.blood            bench_* entry points for blood bench
@@ -202,6 +202,13 @@ the automatic first-step probe), compared with `rk853`/`rk853_each` paying 12 pe
 no dense stages. Rejected attempts never build dense output; zero-span runs emit no segments
 and call nothing. Segments are signed and contiguous and end at `t1`, or at `report.t` on an
 early stop; a no-op callback allocates nothing.
+
+`ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments` and `rodas4_segments` mirror their
+plain stiff drivers and emit `(t, h, Ros23Dense<S>)` per accepted step. Their cubic Hermite
+interpolant uses the endpoint states and derivatives already computed by the step core, so there
+are no extra field evaluations and `nfev` matches `ros23`/`ros23_jf`/`ros23_ap`/`rodas4`
+exactly. Segments are signed, contiguous and end at `t1` (or `report.t` on early stop); rejected
+attempts and zero spans emit no callback, and a no-op callback allocates nothing.
 
 ## N-body helpers (`nbody.blood`)
 
