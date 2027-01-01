@@ -1,11 +1,11 @@
 # Benchmarks
 
 `src/bench.blood` exposes the `sim.bench_*` functions discovered by `blood bench`: fixed RK4 on
-decay, adaptive DOPRI5 on decay and the harmonic oscillator, DOP853 on Lorenz, Verlet and
-Yoshida-4 on a circular gravity orbit, three-body leapfrog, and four stiff solvers (ROS23 direct
-and matrix-free, Rodas4, Rodas5) on Prothero-Robinson `lambda = -1000` at `rtol = 1e-6`. Each
-benchmark hashes values derived from its result so the optimizer cannot elide the solver work, and
-all rows report `allocs = 0`, `heap_bytes = 0`.
+decay, adaptive DOPRI5 on decay and the harmonic oscillator, DOP853 on Lorenz, Verlet, Yoshida-4
+and Yoshida-6 on a circular gravity orbit, three-body leapfrog, and four stiff solvers (ROS23
+direct and matrix-free, Rodas4, Rodas5) on Prothero-Robinson `lambda = -1000` at `rtol = 1e-6`.
+Each benchmark hashes values derived from its result so the optimizer cannot elide the solver
+work, and all rows report `allocs = 0`, `heap_bytes = 0`.
 
 ## Current baseline (2027-01-01)
 
@@ -16,22 +16,24 @@ Ultra 7 165H machine, using `blood bench -k bench_ --samples 5 --warmup-ms 100 -
 
 | Benchmark | Median ns/iter | p95 ns/iter | Peak RSS |
 | --- | ---: | ---: | ---: |
-| `sim.bench_rk4_decay` | 1876 | 2607 | 3.8 MiB |
-| `sim.bench_rk45_decay` | 2358 | 2491 | 3.8 MiB |
-| `sim.bench_rk45_oscillator` | 67108 | 73490 | 3.8 MiB |
-| `sim.bench_rk853_lorenz` | 497606 | 561778 | 3.8 MiB |
-| `sim.bench_verlet_orbit` | 417394 | 463897 | 3.8 MiB |
-| `sim.bench_yoshida4_orbit` | 1013528 | 1964778 | 3.8 MiB |
-| `sim.bench_nbody_three_bodies` | 148031 | 265009 | 3.8 MiB |
-| `sim.bench_ros23_prothero` | 124691 | 203286 | 3.8 MiB |
-| `sim.bench_ros23_jf_prothero` | 278733 | 328121 | 3.8 MiB |
-| `sim.bench_rodas4_prothero` | 64455 | 89118 | 3.8 MiB |
-| `sim.bench_rodas5_prothero` | 14550 | 16157 | 3.8 MiB |
+| `sim.bench_rk4_decay` | 2541 | 2554 | 3.8 MiB |
+| `sim.bench_rk45_decay` | 4108 | 4368 | 3.8 MiB |
+| `sim.bench_rk45_oscillator` | 95936 | 100402 | 3.8 MiB |
+| `sim.bench_rk853_lorenz` | 493767 | 516947 | 3.8 MiB |
+| `sim.bench_verlet_orbit` | 363747 | 379334 | 3.8 MiB |
+| `sim.bench_yoshida4_orbit` | 1186294 | 1262741 | 3.8 MiB |
+| `sim.bench_yoshida6_orbit` | 2757250 | 4678813 | 3.8 MiB |
+| `sim.bench_nbody_three_bodies` | 290019 | 299305 | 3.8 MiB |
+| `sim.bench_ros23_prothero` | 176890 | 182077 | 3.8 MiB |
+| `sim.bench_ros23_jf_prothero` | 258270 | 265330 | 3.8 MiB |
+| `sim.bench_rodas4_prothero` | 45279 | 46563 | 3.8 MiB |
+| `sim.bench_rodas5_prothero` | 21217 | 23737 | 3.8 MiB |
 
-On the stiff Prothero-Robinson problem at `rtol = 1e-6`, the fifth-order `rodas5` is ~8.6x faster
-than `ros23` (direct) and ~4.4x faster than `rodas4`, reflecting the much smaller step count of the
-fifth-order L-stable method; the matrix-free `ros23_jf` path pays Krylov iteration cost on this
-scalar problem but enables custom states without an `Implicit` factor.
+On the stiff Prothero-Robinson problem at `rtol = 1e-6`, the fifth-order `rodas5` is ~8.3x faster
+than `ros23` (direct) and ~2.1x faster than `rodas4`, reflecting the much smaller step count of
+the fifth-order L-stable method; the matrix-free `ros23_jf` path pays Krylov iteration cost on this
+scalar problem but enables custom states without an `Implicit` factor. Yoshida-6 trades more
+force evaluations (7 vs 4) for sixth-order accuracy and much smaller long-horizon energy drift.
 
 ## Recorded baseline
 

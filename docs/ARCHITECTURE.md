@@ -21,7 +21,7 @@ src/                   library modules, all in namespace sim
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
   segments.blood         rk45_segments / rk853_segments / stiff segments per-step Dense<S>, Dense853<S>, Ros23Dense<S> callbacks for buffering/plotting
-  mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Hermite interpolation
+  mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Yoshida-6, Hermite interpolation
   nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
   bench.blood            bench_* entry points for blood bench
   tests/                 hermetic tests in namespace sim.tests
@@ -286,7 +286,7 @@ methods are future work).
 ## Benchmarks
 
 `src/bench.blood` exposes `pub fn bench_*(mut b: std.perf.Bencher) -> u64` entry points discovered
-by `blood bench`: fixed RK4, DOPRI5 (decay, oscillator), DOP853 Lorenz, Verlet/Yoshida orbits and
+by `blood bench`: fixed RK4, DOPRI5 (decay, oscillator), DOP853 Lorenz, Verlet/Yoshida-4/Yoshida-6 orbits, stiff ROS23/Rodas4/Rodas5 and
 the three-body N-body step. Each returns an accumulator derived from the result so the solver
 work cannot be elided. Use `blood bench --save NAME` / `--compare NAME` to catch regressions;
 [docs/BENCHMARKS.md](BENCHMARKS.md) records a committed reference baseline and the optional

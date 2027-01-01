@@ -159,3 +159,19 @@ pub fn bench_rodas5_prothero(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+/// Sixth-order Yoshida composition on the same circular gravity orbit with 4000 steps.
+pub fn bench_yoshida6_orbit(mut b: std.perf.Bencher) -> u64 {
+    let steps: u64 = 4000u64
+    let dt = std.f64.TAU / steps.to_f64()
+    let start = Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let acc: u64 = 0u64
+    while b.step() {
+        let p = loop (i: u64 = 0, p: Particle<math.DVec2> = start) {
+            if i == steps { break p }
+            continue(i + 1u64, yoshida6_step(bench_gravity, i.to_f64() * dt, p, dt))
+        }
+        acc = acc ^ p.pos.x.to_bits().wrapping_add(p.pos.y.to_bits())
+    }
+    acc
+}

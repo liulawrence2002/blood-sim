@@ -332,3 +332,73 @@ test "rk4 advances a particle with velocity-dependent drag" {
     assert near(p.pos, x_exact, 1.0e-9)
     assert near(p.vel, v_exact, 1.0e-9)
 }
+
+priv fn mech_y6_harmonic(t: f64, s: math.DVec2) -> math.DVec2 { math.DVec2.new(-s.x, -s.y) }
+
+priv fn mech_y6_kepler(t: f64, s: math.DVec2) -> math.DVec2 { s.scale(-1.0 / (s.length() * s.length() * s.length())) }
+
+priv fn mech_y6_fixed(steps: u64, dt: f64) -> math.DVec2 {
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        p: sim.Particle<math.DVec2> = p0,
+    ) {
+        if i >= steps { break p.pos }
+        continue(i + 1u64, t + dt, sim.yoshida6_step(mech_y6_harmonic, t, p, dt))
+    }
+}
+
+test "yoshida6_step converges at sixth order and is time-reversible" {
+    let e20 = (mech_y6_fixed(10u64, std.f64.TAU / 10.0)).sub(math.DVec2.new(1.0, 0.0)).norm()
+    let e40 = (mech_y6_fixed(20u64, std.f64.TAU / 20.0)).sub(math.DVec2.new(1.0, 0.0)).norm()
+    let e80 = (mech_y6_fixed(40u64, std.f64.TAU / 40.0)).sub(math.DVec2.new(1.0, 0.0)).norm()
+    assert e20 > 0.0 && e20 / e40 > 40.0 && e40 / e80 > 40.0
+
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let p1 = sim.yoshida6_step(mech_y6_harmonic, 0.0, p0, 0.1)
+    let p2 = sim.yoshida6_step(mech_y6_harmonic, 0.1, p1, -0.1)
+    assert near(p2.pos.x, 1.0, 1.0e-13) && near(p2.pos.y, 0.0, 1.0e-13)
+    assert near(p2.vel.x, 0.0, 1.0e-13) && near(p2.vel.y, 1.0, 1.0e-13)
+}
+
+test "yoshida6_step keeps Kepler energy drift far below velocity Verlet" {
+    let dt = 0.02
+    let steps = 2000u64
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let drift6 = loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        p: sim.Particle<math.DVec2> = p0,
+        worst: f64 = 0.0,
+    ) {
+        if i >= steps { break worst }
+        let pn = sim.yoshida6_step(mech_y6_kepler, t, p, dt)
+        let e = -1.0 / pn.pos.length() + 0.5 * pn.vel.norm() * pn.vel.norm()
+        continue(i + 1u64, t + dt, pn, std.f64.max(worst, std.f64.abs(e + 0.5)))
+    }
+    let drift2 = loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        p: sim.Particle<math.DVec2> = p0,
+        worst: f64 = 0.0,
+    ) {
+        if i >= steps { break worst }
+        let pn = sim.velocity_verlet_step(mech_y6_kepler, t, p, dt)
+        let e = -1.0 / pn.pos.length() + 0.5 * pn.vel.norm() * pn.vel.norm()
+        continue(i + 1u64, t + dt, pn, std.f64.max(worst, std.f64.abs(e + 0.5)))
+    }
+    assert drift6 < drift2 && drift6 < 1.0e-6
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mech_y6_once() -> f64 {
+    let p0 = sim.Particle.new(math.DVec2.new(1.0, 0.0), math.DVec2.new(0.0, 1.0))
+    let p = sim.yoshida6_step(mech_y6_harmonic, 0.0, p0, 0.05)
+    p.pos.x + p.vel.y
+}
+
+test "yoshida6_step allocates nothing" {
+    let v = mech_y6_once()
+    assert std.f64.is_finite(v)
+}

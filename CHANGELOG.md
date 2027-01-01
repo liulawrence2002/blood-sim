@@ -3,6 +3,19 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.38.0 - 2027-01-01
+
+### Added
+
+- Sixth-order symplectic composition: `yoshida6_step` in `src/mechanics.blood`, composing seven
+  velocity-Verlet substeps with Yoshida's symmetric coefficients (`sum w = 1`, middle substeps
+  negative), symplectic, time-reversible, sixth-order and allocation-free with seven acceleration
+  evaluations per step. Verified sixth-order convergence (~64x error drop per halving), exact
+  time reversibility and much smaller Kepler energy drift than `velocity_verlet_step`.
+- 3 new tests in `src/tests/mechanics_tests.blood` (234 total), `bench_yoshida6_orbit` in
+  `src/bench.blood`, README/AGENTS/ARCHITECTURE/COMPARISON/ROADMAP updates; SIM-036 opened for
+  matrix-free stiff observability.
+
 ## 0.37.0 - 2027-01-01
 
 ### Changed

@@ -23,7 +23,7 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 | Output / observer | `rk45_each`/`rk853_each`/`ros23_each`/`ros23_jf_each`/`ros23_ap_each`/`rodas5_each`, `rk45_times`/`rk853_times`/`ros23_times`/`ros23_jf_times`/`ros23_ap_times`/`rodas5_times`, `rk45_segments`/`rk853_segments`/`ros23_segments`/`ros23_jf_segments`/`ros23_ap_segments`/`rodas4_segments`/`rodas5_segments`, `locate_event`/`locate_event853`/`locate_event_ros23` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
 | Backward time | yes (explicit and stiff drivers, events, observers/samplers/segments, hybrids) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |
-| Symplectic mechanics | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | - | - | symplectic Euler, RKN | symplectic methods | ARKODE `SPRKStep` |
+| Symplectic mechanics | symplectic Euler, Verlet, Yoshida-4, Yoshida-6, Hermite interpolation | - | - | symplectic Euler, RKN | symplectic methods | ARKODE `SPRKStep` |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, allocation-free) | - | - | - | separate `NBodySimulator` | - |
 | Allocation-free steps | yes, verified with `@budget` | no | output `Vec`, state dependent | depends on containers | allocates by default (static states can reduce) | user vectors, solver allocates |
 

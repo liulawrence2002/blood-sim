@@ -110,6 +110,71 @@ pub fn yoshida4_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Particle<S>, 
     Particle { pos, vel }
 }
 
+/// One sixth-order Yoshida composition step under a position-dependent acceleration `a(t, x)`.
+///
+/// Composes seven velocity-Verlet substeps with Yoshida's symmetric time coefficients
+/// `w = [w1, w2, w3, w4, w3, w2, w1]` where `w1 = 0.7845136104775573`,
+/// `w2 = 0.23557321335935813`, `w3 = -1.177679984178871` and `w4 = 1.3151863206839112`
+/// (`sum w = 1`, so the middle substeps run backward in time). Symplectic, time-reversible
+/// and sixth order with seven acceleration evaluations per step (shared substep endpoint
+/// accelerations are reused). Energy stays on a much smaller envelope than with Verlet or
+/// Yoshida-4 at the same `dt`; as with the other symplectic steps, `a` must not depend on
+/// velocity.
+pub fn yoshida6_step<S: Space + Copy>(a: (f64, S) -> S, t: f64, p: Particle<S>, dt: f64) -> Particle<S> {
+    let w1 = 0.78451361047755726382
+    let w2 = 0.23557321335935813368
+    let w3 = -1.17767998417887100695
+    let w4 = 1.31518632068391121888
+    let tt = t
+    let pos = p.pos.clone()
+    let vel = p.vel.clone()
+    let acc = a(tt, pos)
+
+    vel = vel.add(acc.scale(0.5 * w1 * dt))
+    pos = pos.add(vel.scale(w1 * dt))
+    tt += w1 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w1 * dt))
+
+    vel = vel.add(acc.scale(0.5 * w2 * dt))
+    pos = pos.add(vel.scale(w2 * dt))
+    tt += w2 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w2 * dt))
+
+    vel = vel.add(acc.scale(0.5 * w3 * dt))
+    pos = pos.add(vel.scale(w3 * dt))
+    tt += w3 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w3 * dt))
+
+    vel = vel.add(acc.scale(0.5 * w4 * dt))
+    pos = pos.add(vel.scale(w4 * dt))
+    tt += w4 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w4 * dt))
+
+    vel = vel.add(acc.scale(0.5 * w3 * dt))
+    pos = pos.add(vel.scale(w3 * dt))
+    tt += w3 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w3 * dt))
+
+    vel = vel.add(acc.scale(0.5 * w2 * dt))
+    pos = pos.add(vel.scale(w2 * dt))
+    tt += w2 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w2 * dt))
+
+    vel = vel.add(acc.scale(0.5 * w1 * dt))
+    pos = pos.add(vel.scale(w1 * dt))
+    tt += w1 * dt
+    acc = a(tt, pos)
+    vel = vel.add(acc.scale(0.5 * w1 * dt))
+
+    Particle { pos, vel }
+}
+
 /// The time derivative of a particle under acceleration `acc`: `(p.vel, acc)`.
 ///
 /// Call it inside the field passed to `rk4_step` (or any other `sim` integrator) to include
