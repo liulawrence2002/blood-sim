@@ -1,0 +1,92 @@
+/// Hermetic tests for stiff hybrid Continue/Stop/Reset callbacks on dense output.
+namespace sim.tests
+
+priv fn stiff_hybrid_decay(t: f64, y: f64) -> f64 { -1000.0 * y }
+
+priv fn stiff_hybrid_drop(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn stiff_hybrid_ground(t: f64, y: f64) -> f64 { y }
+
+priv fn stiff_hybrid_half(t: f64, y: f64) -> f64 { y - 0.5 }
+
+priv fn stiff_hybrid_stop(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Stop }
+
+priv fn stiff_hybrid_continue(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Continue }
+
+priv fn stiff_hybrid_reset(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Reset(1.0) }
+
+test "stiff hybrid Stop locates a dense crossing on all four drivers" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.0002, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+
+    let r1 = sim.ros23_hybrid(stiff_hybrid_decay, stiff_hybrid_half, 0.0, 1.0, 1.0, opts, ev, stiff_hybrid_stop)
+    let r2 = sim.ros23_jf_hybrid(stiff_hybrid_decay, stiff_hybrid_half, 0.0, 1.0, 1.0, opts, ev, stiff_hybrid_stop)
+    let r3 = sim.ros23_ap_hybrid(stiff_hybrid_decay, stiff_hybrid_half, 0.0, 1.0, 1.0, opts, ev, stiff_hybrid_stop)
+    let r4 = sim.rodas4_hybrid(stiff_hybrid_decay, stiff_hybrid_half, 0.0, 1.0, 1.0, opts, ev, stiff_hybrid_stop)
+    for r in [r1, r2, r3, r4] {
+        assert r.stopped && r.stop == sim.StopReason.Event && !r.exhausted
+        assert r.events == 1u64 && r.last_event == Option.Some(0u64)
+        assert near(r.t, std.f64.ln(2.0) / 1000.0, 1.0e-5)
+        assert near(r.state, 0.5, 1.0e-5)
+        assert near(r.g, 0.0, 1.0e-5)
+        assert r.nfev > 0u64
+    }
+}
+
+test "stiff hybrid Continue and Reset dispatch repeat impacts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.1, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+
+    let passed = sim.rodas4_hybrid(stiff_hybrid_drop, stiff_hybrid_ground, 0.0, 1.0, 1.5, opts, ev, stiff_hybrid_continue)
+    assert !passed.stopped && passed.stop == sim.StopReason.ReachedEnd && passed.t == 1.5
+    assert passed.events == 1u64 && passed.last_event == Option.Some(0u64)
+    assert near(passed.state, -0.5, 1.0e-10)
+    assert near(passed.g, -0.5, 1.0e-10)
+
+    let b1 = sim.ros23_hybrid(stiff_hybrid_drop, stiff_hybrid_ground, 0.0, 1.0, 4.5, opts, ev, stiff_hybrid_reset)
+    let b2 = sim.ros23_jf_hybrid(stiff_hybrid_drop, stiff_hybrid_ground, 0.0, 1.0, 4.5, opts, ev, stiff_hybrid_reset)
+    let b3 = sim.ros23_ap_hybrid(stiff_hybrid_drop, stiff_hybrid_ground, 0.0, 1.0, 4.5, opts, ev, stiff_hybrid_reset)
+    let b4 = sim.rodas4_hybrid(stiff_hybrid_drop, stiff_hybrid_ground, 0.0, 1.0, 4.5, opts, ev, stiff_hybrid_reset)
+    for b in [b1, b2, b3, b4] {
+        assert !b.stopped && !b.exhausted && b.stop == sim.StopReason.ReachedEnd
+        assert b.events == 4u64 && b.t == 4.5
+        assert near(b.state, 0.5, 1.0e-6)
+        assert near(b.g, 0.5, 1.0e-6)
+        assert b.nfev > 0u64
+    }
+}
+
+test "stiff hybrid respects direction, zero span and no-crossing parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+
+    let zero = sim.ros23_hybrid(stiff_hybrid_decay, stiff_hybrid_half, 2.0, 5.0, 2.0, opts, ev, stiff_hybrid_stop)
+    assert !zero.stopped && zero.events == 0u64 && zero.nfev == 0u64
+    assert zero.state == 5.0 && zero.t == 2.0 && zero.stop == sim.StopReason.ReachedEnd
+
+    let missed = sim.rodas4_hybrid(stiff_hybrid_decay, stiff_hybrid_half, 0.0, 1.0, 0.001, opts, rising, stiff_hybrid_stop)
+    let plain = sim.rodas4(stiff_hybrid_decay, 0.0, 1.0, 0.001, opts)
+    assert !missed.stopped && missed.events == 0u64
+    assert missed.steps == plain.steps && missed.nfev == plain.nfev && missed.state == plain.state
+
+    let back = sim.ros23_hybrid(stiff_hybrid_drop, stiff_hybrid_ground, 1.0, -0.25, 0.0, opts, ev, stiff_hybrid_stop)
+    assert back.stopped && back.stop == sim.StopReason.Event && back.events == 1u64
+    assert near(back.t, 0.75, 1.0e-8) && near(back.state, 0.0, 1.0e-8)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_hybrid_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let a = sim.ros23_hybrid(stiff_hybrid_drop, stiff_hybrid_half, 0.0, 1.0, 0.5, opts, ev, stiff_hybrid_stop).t
+    let b = sim.ros23_jf_hybrid(stiff_hybrid_drop, stiff_hybrid_half, 0.0, 1.0, 0.5, opts, ev, stiff_hybrid_stop).t
+    let c = sim.ros23_ap_hybrid(stiff_hybrid_drop, stiff_hybrid_half, 0.0, 1.0, 0.5, opts, ev, stiff_hybrid_stop).t
+    let d = sim.rodas4_hybrid(stiff_hybrid_drop, stiff_hybrid_half, 0.0, 1.0, 0.5, opts, ev, stiff_hybrid_stop).t
+    a + b + c + d
+}
+
+test "stiff hybrid drivers allocate nothing" {
+    let v = stiff_hybrid_once()
+    assert near(v, 2.0, 1.0e-8)
+}

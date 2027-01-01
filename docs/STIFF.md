@@ -79,6 +79,10 @@ pub fn ros23_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: C
 pub fn ros23_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
 pub fn ros23_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 pub fn ros23_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+pub fn ros23_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_jf_hybrid<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_ap_hybrid<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn rodas4_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 
 pub fn rodas4_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas4<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
@@ -122,6 +126,11 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   rejected attempts and failed factors are not reported, and a run stopped early reports only
   the accepted steps before the stop. Zero span calls `on_step(t0, y0)` once with `nfev = 0`;
   a no-op observer matches `ros23`/`ros23_jf` in all report fields.
+- `ros23_hybrid`, `ros23_jf_hybrid`, `ros23_ap_hybrid` and `rodas4_hybrid` extend the
+  `EventAction`/`HybridReport` Continue/Stop/Reset contract to cubic Hermite `Ros23Dense`
+  output: interior crossings and root-at-start probes cost no extra field calls, a `Reset`
+  re-evaluates `f` once at the reset state (counted in `nfev`) and caps the signed step by the
+  remaining interval, and no-crossing runs match their plain drivers exactly.
 - `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments` and `rodas4_segments` emit
   `(t, h, Ros23Dense<S>)` per accepted step for buffering or plotting, with the same contiguous
   segment contract as `rk45_segments`/`rk853_segments` and no extra field calls.

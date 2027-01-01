@@ -28,7 +28,7 @@ Built and tested with Blood `0.0.30`.
 | `dop853_hybrid.blood` | `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3` (DOP853 Continue/Stop/Reset callbacks and bounded multi-event drivers reusing `EventAction<S>`/`HybridReport<S>`) |
 | `stiff.blood` | `InnerProduct`, `Implicit<M>`, `AdaptivePreconditioner<M>`, `ROS23_D`, `ROS23_E32`, `RODAS4_GAMMA`, `Ros23Dense<S>`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_each`, `ros23_times`, `ros23_jf_step`, `ros23_jf`, `ros23_jf_each`, `ros23_jf_times`, `ros23_ap_step`, `ros23_ap`, `ros23_ap_each`, `ros23_ap_times`, `rodas4_step`, `rodas4` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event`, `locate_event_ros23`, `ros23_event`, `ros23_jf_event`, `ros23_ap_event` |
-| `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers) |
+| `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `ros23_hybrid`, `ros23_jf_hybrid`, `ros23_ap_hybrid`, `rodas4_hybrid` (continue, stop and state-reset callbacks, including bounded multi-event drivers and stiff dense-output hybrids) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
 | `segments.blood` | `rk45_segments`, `rk853_segments`, `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments` (per-step dense interpolant segments for buffering or plotting) |
@@ -599,10 +599,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.31.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.32.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.31.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.32.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)

@@ -3,6 +3,21 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.32.0 - 2027-01-01
+
+### Added
+
+- Stiff hybrid Continue/Stop/Reset callbacks: `ros23_hybrid`, `ros23_jf_hybrid`,
+  `ros23_ap_hybrid` in `src/hybrid.blood` and `rodas4_hybrid` in `src/hybrid.blood` reuse
+  `EventAction<S>`/`HybridReport<S>`, `Direction`, `EventOptions` (including `probe`) and cubic
+  Hermite `Ros23Dense` output, with root-at-start probing after `Reset`, signed `Reset` step
+  caps, forward/backward runs, no extra field calls for interior crossings, `+1` derivative
+  evaluation on `Reset`, and exact `nfev`.
+- 4 new tests in `src/tests/stiff_hybrid_tests.blood` (215 total) covering all four drivers,
+  dense Stop accuracy, Continue and repeated Reset impacts, direction filtering, backward
+  crossings, zero span, no-crossing parity and zero allocation; docs updated; SIM-030 opened
+  for matrix-free Rodas4.
+
 ## 0.31.0 - 2027-01-01
 
 ### Added

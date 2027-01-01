@@ -588,3 +588,511 @@ pub fn rk45_hybrid3<S: Space + Copy>(
         continue(t, y, attempt.dt_next, steps, rejected + 1, k1, ga, gb, gc, events, last_event, 0.0, used)
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Stiff hybrid callbacks on cubic Hermite `Ros23Dense` output.
+// ---------------------------------------------------------------------------------------------
+
+// Bisect a qualifying root on a Ros23Dense step from `theta_lo` to 1.
+priv fn ros23_hybrid_locate<S: Space + Copy>(
+    dense: Ros23Dense<S>,
+    event: (f64, S) -> f64,
+    t: f64,
+    dt: f64,
+    theta_lo: f64,
+    g_lo: f64,
+    event_options: EventOptions,
+) -> Option<EventHit<S>> {
+    let forward = dt > 0.0
+    let g1 = event(t + dt, dense.eval(1.0))
+    if !crossed_step(g_lo, g1, event_options.direction, forward) {
+        return .None
+    }
+    if g1 == 0.0 {
+        let state = dense.eval(1.0)
+        return .Some(EventHit { t: t + dt, state, g: g1 })
+    }
+    let theta = loop (
+        i: u32 = 0u32,
+        lo: f64 = theta_lo,
+        hi: f64 = 1.0,
+        glo: f64 = g_lo,
+    ) {
+        if i >= event_options.max_iter || (hi - lo) * std.f64.abs(dt) <= event_options.tol {
+            break 0.5 * (lo + hi)
+        }
+        let mid = 0.5 * (lo + hi)
+        if mid <= lo || mid >= hi {
+            break mid
+        }
+        let gm = event(t + mid * dt, dense.eval(mid))
+        if gm == 0.0 {
+            break mid
+        }
+        if crossed_step(glo, gm, event_options.direction, forward) {
+            continue(i + 1u32, lo, mid, glo)
+        }
+        continue(i + 1u32, mid, hi, gm)
+    }
+    let state = dense.eval(theta)
+    let hit_t = t + theta * dt
+    let g = event(hit_t, state)
+    .Some(EventHit { t: hit_t, state, g })
+}
+
+// Find a qualifying root for one event in an accepted stiff step, with the root-at-start probe
+// when `g_prev == 0` (for example immediately after a `Reset` that lands on the event surface).
+priv fn ros23_hybrid_candidate<S: Space + Copy>(
+    dense: Ros23Dense<S>,
+    event: (f64, S) -> f64,
+    t: f64,
+    h: f64,
+    forward: bool,
+    g_prev: f64,
+    g_end: f64,
+    direction: Direction,
+    event_options: EventOptions,
+) -> Option<EventHit<S>> {
+    let opts = EventOptions {
+        direction,
+        tol: event_options.tol,
+        max_iter: event_options.max_iter,
+        probe: event_options.probe,
+    }
+    if g_prev == 0.0 {
+        let probe = event_options.probe
+        let gp = event(t + probe * h, dense.eval(probe))
+        if crossed_step(gp, g_end, direction, forward) {
+            return ros23_hybrid_locate(dense, event, t, h, probe, gp, opts)
+        }
+        return .None
+    }
+    if crossed_step(g_prev, g_end, direction, forward) {
+        return locate_event_ros23(dense, event, t, h, opts)
+    }
+    .None
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with ROS23 (direct factor path) and call
+/// `on_event(hit)` on a qualifying crossing of `event(t, y)` on the cubic Hermite `Ros23Dense`
+/// interpolant, acting on its `EventAction.Continue`/`Stop`/`Reset` result.
+///
+/// Same hybrid contract as `rk45_hybrid`: `g(t0, y0) == 0` is suppressed, rejected attempts and
+/// failed factors do not test `event`, `Direction` is with respect to increasing time (backward
+/// runs encounter roots in decreasing time), `EventOptions.probe` probes root-at-start arcs after
+/// a `Reset`, and a `Reset` caps the signed next step by the remaining interval. `Report.g` is
+/// the hit value on `Stop` and is refreshed by `Reset`; `events` counts delivered hits and
+/// `last_event` is `Some(0)` after any hit. Locating an interior crossing costs no extra field
+/// evaluations; a `Reset` adds one derivative evaluation of `f` at the reset state so `nfev`
+/// stays exact. With no crossings, the report matches `ros23` in `steps`, `rejected`, `state`,
+/// `stop` and `nfev`. `on_event` is an inline closure or named function; it is never stored and
+/// cannot fail, and a no-op hybrid run allocates nothing. Requires the same preconditions as
+/// `rk45_hybrid` (violations trap `requires_violation`).
+pub fn ros23_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+    on_event: (EventHit<S>) -> EventAction<S>,
+) -> HybridReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && finite(event_options.probe) && event_options.probe > 0.0 && event_options.probe < 1.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return HybridReport { state: y0, t: t1, g: event(t1, y0), steps: 0, rejected: 0, events: 0, last_event: Option.None, dt_next: 0.0, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        events: u64 = 0,
+        last_event: Option<u64> = Option.None,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = ros23_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish(y, yn, f0, f2, err, h, options, err_prev)
+        } else {
+            ros23_failed(h)
+        }
+        if ok && !std.f64.is_finite(attempt.error) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, last_event, dt_next: attempt.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if ok && attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            let hit = ros23_hybrid_candidate(attempt.dense, event, t, h, forward, g_prev, g_end, event_options.direction, event_options)
+            if hit is .Some(point) {
+                let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
+                if action is .Stop {
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+                if action is .Reset(new_state) {
+                    let rem = t1 - point.t
+                    let magnitude = std.f64.min(std.f64.abs(next_dt), std.f64.abs(rem))
+                    let rd0 = magnitude * sgn
+                    let rd = if rd0 == 0.0 || point.t + rd0 == point.t { rem } else { rd0 }
+                    let fd0 = f(point.t, new_state)
+                    let g_new = event(point.t, new_state)
+                    continue(point.t, new_state, rd, steps + 1, rejected, fd0, g_new, events + 1, Option.Some(0u64), 0.0, used + 1u64)
+                }
+                if last {
+                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                }
+                continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events + 1, Option.Some(0u64), attempt.error, used)
+            }
+            if last {
+                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, last_event, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events, last_event, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, events, last_event, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with matrix-free ROS23 and call
+/// `on_event(hit)` on a qualifying crossing of `event(t, y)` on the cubic Hermite `Ros23Dense`
+/// interpolant, acting on its `EventAction.Continue`/`Stop`/`Reset` result.
+///
+/// Same hybrid contract as `ros23_hybrid`: `g(t0, y0) == 0` is suppressed, rejected attempts and
+/// failed factors do not test `event`, `Direction` is with respect to increasing time (backward
+/// runs encounter roots in decreasing time), `EventOptions.probe` probes root-at-start arcs after
+/// a `Reset`, and a `Reset` caps the signed next step by the remaining interval. `Report.g` is
+/// the hit value on `Stop` and is refreshed by `Reset`; `events` counts delivered hits and
+/// `last_event` is `Some(0)` after any hit. Locating an interior crossing costs no extra field
+/// evaluations; a `Reset` adds one derivative evaluation of `f` at the reset state so `nfev`
+/// stays exact. With no crossings, the report matches `ros23` in `steps`, `rejected`, `state`,
+/// `stop` and `nfev`. `on_event` is an inline closure or named function; it is never stored and
+/// cannot fail, and a no-op hybrid run allocates nothing. Requires the same preconditions as
+/// `rk45_hybrid` (violations trap `requires_violation`).
+pub fn ros23_jf_hybrid<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+    on_event: (EventHit<S>) -> EventAction<S>,
+) -> HybridReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && finite(event_options.probe) && event_options.probe > 0.0 && event_options.probe < 1.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return HybridReport { state: y0, t: t1, g: event(t1, y0), steps: 0, rejected: 0, events: 0, last_event: Option.None, dt_next: 0.0, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        events: u64 = 0,
+        last_event: Option<u64> = Option.None,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = ros23_jf_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish(y, yn, f0, f2, err, h, options, err_prev)
+        } else {
+            ros23_failed(h)
+        }
+        if ok && !std.f64.is_finite(attempt.error) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, last_event, dt_next: attempt.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if ok && attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            let hit = ros23_hybrid_candidate(attempt.dense, event, t, h, forward, g_prev, g_end, event_options.direction, event_options)
+            if hit is .Some(point) {
+                let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
+                if action is .Stop {
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+                if action is .Reset(new_state) {
+                    let rem = t1 - point.t
+                    let magnitude = std.f64.min(std.f64.abs(next_dt), std.f64.abs(rem))
+                    let rd0 = magnitude * sgn
+                    let rd = if rd0 == 0.0 || point.t + rd0 == point.t { rem } else { rd0 }
+                    let fd0 = f(point.t, new_state)
+                    let g_new = event(point.t, new_state)
+                    continue(point.t, new_state, rd, steps + 1, rejected, fd0, g_new, events + 1, Option.Some(0u64), 0.0, used + 1u64)
+                }
+                if last {
+                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                }
+                continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events + 1, Option.Some(0u64), attempt.error, used)
+            }
+            if last {
+                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, last_event, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events, last_event, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, events, last_event, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with adaptive-preconditioned matrix-free ROS23 and call
+/// `on_event(hit)` on a qualifying crossing of `event(t, y)` on the cubic Hermite `Ros23Dense`
+/// interpolant, acting on its `EventAction.Continue`/`Stop`/`Reset` result.
+///
+/// Same hybrid contract as `ros23_hybrid`: `g(t0, y0) == 0` is suppressed, rejected attempts and
+/// failed factors do not test `event`, `Direction` is with respect to increasing time (backward
+/// runs encounter roots in decreasing time), `EventOptions.probe` probes root-at-start arcs after
+/// a `Reset`, and a `Reset` caps the signed next step by the remaining interval. `Report.g` is
+/// the hit value on `Stop` and is refreshed by `Reset`; `events` counts delivered hits and
+/// `last_event` is `Some(0)` after any hit. Locating an interior crossing costs no extra field
+/// evaluations; a `Reset` adds one derivative evaluation of `f` at the reset state so `nfev`
+/// stays exact. With no crossings, the report matches `ros23_jf` in `steps`, `rejected`, `state`,
+/// `stop` and `nfev`. `on_event` is an inline closure or named function; it is never stored and
+/// cannot fail, and a no-op hybrid run allocates nothing. Requires the same preconditions as
+/// `rk45_hybrid` (violations trap `requires_violation`).
+pub fn ros23_ap_hybrid<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+    on_event: (EventHit<S>) -> EventAction<S>,
+) -> HybridReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && finite(event_options.probe) && event_options.probe > 0.0 && event_options.probe < 1.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return HybridReport { state: y0, t: t1, g: event(t1, y0), steps: 0, rejected: 0, events: 0, last_event: Option.None, dt_next: 0.0, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        events: u64 = 0,
+        last_event: Option<u64> = Option.None,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = ros23_ap_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish(y, yn, f0, f2, err, h, options, err_prev)
+        } else {
+            ros23_failed(h)
+        }
+        if ok && !std.f64.is_finite(attempt.error) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, last_event, dt_next: attempt.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if ok && attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            let hit = ros23_hybrid_candidate(attempt.dense, event, t, h, forward, g_prev, g_end, event_options.direction, event_options)
+            if hit is .Some(point) {
+                let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
+                if action is .Stop {
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+                if action is .Reset(new_state) {
+                    let rem = t1 - point.t
+                    let magnitude = std.f64.min(std.f64.abs(next_dt), std.f64.abs(rem))
+                    let rd0 = magnitude * sgn
+                    let rd = if rd0 == 0.0 || point.t + rd0 == point.t { rem } else { rd0 }
+                    let fd0 = f(point.t, new_state)
+                    let g_new = event(point.t, new_state)
+                    continue(point.t, new_state, rd, steps + 1, rejected, fd0, g_new, events + 1, Option.Some(0u64), 0.0, used + 1u64)
+                }
+                if last {
+                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                }
+                continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events + 1, Option.Some(0u64), attempt.error, used)
+            }
+            if last {
+                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, last_event, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events, last_event, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, events, last_event, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with fourth-order Rodas4 and call
+/// `on_event(hit)` on a qualifying crossing of `event(t, y)` on the cubic Hermite `Ros23Dense`
+/// interpolant, acting on its `EventAction.Continue`/`Stop`/`Reset` result.
+///
+/// Same hybrid contract as `ros23_hybrid`: `g(t0, y0) == 0` is suppressed, rejected attempts and
+/// failed factors do not test `event`, `Direction` is with respect to increasing time (backward
+/// runs encounter roots in decreasing time), `EventOptions.probe` probes root-at-start arcs after
+/// a `Reset`, and a `Reset` caps the signed next step by the remaining interval. `Report.g` is
+/// the hit value on `Stop` and is refreshed by `Reset`; `events` counts delivered hits and
+/// `last_event` is `Some(0)` after any hit. Locating an interior crossing costs no extra field
+/// evaluations; a `Reset` adds one derivative evaluation of `f` at the reset state so `nfev`
+/// stays exact. With no crossings, the report matches `ros23_ap` in `steps`, `rejected`, `state`,
+/// `stop` and `nfev`. `on_event` is an inline closure or named function; it is never stored and
+/// cannot fail, and a no-op hybrid run allocates nothing. Requires the same preconditions as
+/// `rk45_hybrid` (violations trap `requires_violation`).
+pub fn rodas4_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+    on_event: (EventHit<S>) -> EventAction<S>,
+) -> HybridReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && finite(event_options.probe) && event_options.probe > 0.0 && event_options.probe < 1.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return HybridReport { state: y0, t: t1, g: event(t1, y0), steps: 0, rejected: 0, events: 0, last_event: Option.None, dt_next: 0.0, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        events: u64 = 0,
+        last_event: Option<u64> = Option.None,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break HybridReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected, events, last_event, dt_next: dt, stopped: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, _, calls) = rodas4_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if true {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS4_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break HybridReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, events, last_event, dt_next: attempt.dt_next, stopped: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            let hit = ros23_hybrid_candidate(attempt.dense, event, t, h, forward, g_prev, g_end, event_options.direction, event_options)
+            if hit is .Some(point) {
+                let action = on_event(EventHit { t: point.t, state: point.state, g: point.g })
+                if action is .Stop {
+                    break HybridReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+                if action is .Reset(new_state) {
+                    let rem = t1 - point.t
+                    let magnitude = std.f64.min(std.f64.abs(next_dt), std.f64.abs(rem))
+                    let rd0 = magnitude * sgn
+                    let rd = if rd0 == 0.0 || point.t + rd0 == point.t { rem } else { rd0 }
+                    let fd0 = f(point.t, new_state)
+                    let g_new = event(point.t, new_state)
+                    continue(point.t, new_state, rd, steps + 1, rejected, fd0, g_new, events + 1, Option.Some(0u64), 0.0, used + 1u64)
+                }
+                if last {
+                    break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events: events + 1, last_event: Option.Some(0u64), dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+                }
+                continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events + 1, Option.Some(0u64), attempt.error, used)
+            }
+            if last {
+                break HybridReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, events, last_event, dt_next: next_dt, stopped: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, events, last_event, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, events, last_event, 0.0, used)
+    }
+}

@@ -16,7 +16,7 @@ src/                   library modules, all in namespace sim
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23 stepper/drivers (direct + BiCGSTAB + adaptive-preconditioned), Rodas4 fourth-order stiff driver, cubic Hermite dense output, observers, requested-time sampling
   events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 / ros23_event / ros23_jf_event / ros23_ap_event
-  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
+  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 and stiff ROS23/Rodas4 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
@@ -159,6 +159,13 @@ controller.
   `k1 = f(t_event, new_state)` (+1 in `nfev`) and reinitialises the PI error history;
   `Stop`/`Continue` reuse the step's interpolant. A run starting on a root therefore spends one
   probe's three extra evaluations relative to `rk853_event` on the same path.
+
+- **Stiff hybrid** (`hybrid.blood`): `ros23_hybrid`, `ros23_jf_hybrid`, `ros23_ap_hybrid` and
+  `rodas4_hybrid` reuse `ros23_hybrid_candidate` on `Ros23Dense` (cubic Hermite bisection and
+  `EventOptions.probe` root-at-start probing) with the same `EventAction`/`HybridReport` and
+  backward/`Reset` contracts as the explicit drivers. Interior crossings cost no extra field
+  calls; `Reset` re-evaluates `f` once at the reset state (+1 in `nfev`) and caps the signed
+  step by the remaining interval; no-crossing runs match their plain stiff drivers exactly.
 
 ## Requested-time sampling (`rk45_times`)
 
