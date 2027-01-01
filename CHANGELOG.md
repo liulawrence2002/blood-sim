@@ -3,6 +3,24 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.28.0 - 2027-01-01
+
+### Added
+
+- Step-adaptive matrix-free preconditioning for larger/custom stiff states:
+  `AdaptivePreconditioner<M>` (`prepare(f, t, y, f0, a) -> (Option<M>, calls)` and `apply(m, r)`)
+  plus `ros23_ap_step` and `ros23_ap` in `src/stiff.blood`. `prepare` factors a right
+  preconditioner once per attempted step at `(t, y, a)` with `a = dt * ROS23_D` and the factor is
+  reused by all three BiCGSTAB stage solves instead of being rebuilt on every Krylov
+  half-iteration. Built-in scalar and vector states delegate to `Implicit<M>` (one FD shifted
+  inverse per attempt); custom states choose their own factor type and report exact `f` call
+  counts; a `.None` factor falls back to identity. Same tableau, dense output, controllers and
+  `nfev` accounting as `ros23_jf`.
+- 4 new tests in `src/tests/stiff_tests.blood` (199 total) covering factor/apply exactness,
+  per-attempt FD-call savings over `ros23_jf`, custom diagonal approximate preconditioner on a
+  stiff 3D coupled system with closed-form solution, forward/backward/zero-span/exhaustion and
+  zero allocation; docs updated; SIM-026 opened for remaining stiff follow-ups.
+
 ## 0.27.1 - 2027-01-01
 
 ### Changed

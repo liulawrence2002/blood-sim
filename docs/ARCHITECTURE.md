@@ -14,7 +14,7 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, ROS23 stepper/drivers (direct + BiCGSTAB), cubic Hermite dense output, observers, requested-time sampling
+  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23 stepper/drivers (direct + BiCGSTAB + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling
   events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 / ros23_event / ros23_jf_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
@@ -48,7 +48,7 @@ does not change public paths. Tests live under `src/tests/` because the package 
 | `EventAction<S>` / `HybridReport<S>` | Callback decision (`Continue`, `Stop`, `Reset(S)`) and hybrid run result (adds `events`, `last_event`, `stopped`). |
 | `Particle<S>` | `{pos, vel}` that is itself a `Space`; adds `derivative`, `hermite`, `kinetic_energy`. |
 | `Body<S>` | `{mass, particle}` for `nbody_accel`, `nbody_step`, `nbody_energy`. |
-| `InnerProduct` / `Implicit<M>` | Stiff-solver traits: `dot(a, b)`, precision hints `krylov_tolerance()`/`fd_relative()`, the `jvp` Jacobian-vector hook (`finite_difference_jvp` helper) and right `precondition` hook for matrix-free Krylov solves; `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor. |
+| `InnerProduct` / `Implicit<M>` / `AdaptivePreconditioner<M>` | Stiff-solver traits: `dot(a, b)`, precision hints `krylov_tolerance()`/`fd_relative()`, the `jvp` Jacobian-vector hook (`finite_difference_jvp` helper) and right `precondition` hook for matrix-free Krylov solves; `factor(f, t, y, f0, a) -> (Option<M>, calls)` and `solve(m, b)` for the direct shifted-system factor; `prepare(f, t, y, f0, a) -> (Option<M>, calls)` and `apply(m, r)` for an adaptive right preconditioner factored once per attempt and reused by all three stage solves. |
 | `Ros23Step<S>` / `Ros23Dense<S>` | Stiff attempt: `{ state, error, dt_next, dense }`; `error <= 1.0` accepts; `dense` is a cubic Hermite interpolant (`eval(theta)`, `O(dt^4)`) over the attempted step. |
 
 ## Shared internal helpers
@@ -233,7 +233,10 @@ overrides for `f32`/`Vec2`/`Vec3`, delegated by `Particle<S>`). Both advance wit
 controller with exponent `-1/3`. The cores return the exact number of field evaluations so
 `Report.nfev` matches the calls (direct scalar attempt: time derivative + factor column + two
 field evaluations = 4 calls for `f64`/`f32`; `DVec2`/`Vec2` 5, `DVec3`/`Vec3` 6; matrix-free
-counts each BiCGSTAB JVP). A singular/non-finite factor makes the attempt fail (`ok = false`),
+counts each BiCGSTAB JVP). `ros23_ap`/`ros23_ap_step` use the same matrix-free tableau but call
+`AdaptivePreconditioner.prepare` once per attempt and share that factor across all three BiCGSTAB
+solves via `apply` (built-ins delegate to `Implicit<M>`; `.None` falls back to identity), counting
+`prepare` calls and JVPs in `nfev`. A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
 stage/error with a valid factor stops immediately (`NonFinite`). `ros23_times`/`ros23_jf_times`
 mirror `ros23`/`ros23_jf` (same loop, controllers, stop reasons and exact `nfev`) and call

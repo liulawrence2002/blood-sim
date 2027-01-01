@@ -1321,3 +1321,190 @@ test "stiff_ros23 event drivers allocate nothing" {
     let v = stiff_event_once()
     assert std.f64.is_finite(v) && v != 0.0
 }
+
+// ---------------------------------------------------------------------------------------------
+// Adaptive per-step matrix-free preconditioner (SIM-025).
+// ---------------------------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct StiffAPState {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+impl sim.Space for StiffAPState {
+    fn zero() -> StiffAPState { StiffAPState { x: 0.0, y: 0.0, z: 0.0 } }
+    fn add(a: StiffAPState, b: StiffAPState) -> StiffAPState {
+        StiffAPState { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+    }
+    fn sub(a: StiffAPState, b: StiffAPState) -> StiffAPState {
+        StiffAPState { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+    }
+    fn scale(a: StiffAPState, s: f64) -> StiffAPState {
+        StiffAPState { x: a.x * s, y: a.y * s, z: a.z * s }
+    }
+    fn norm(a: StiffAPState) -> f64 {
+        std.f64.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+    }
+    fn scaled_error(err: StiffAPState, y: StiffAPState, y_next: StiffAPState, rtol: f64, atol: f64) -> f64 {
+        let sx = atol + rtol * std.f64.max(std.f64.abs(y.x), std.f64.abs(y_next.x))
+        let sy = atol + rtol * std.f64.max(std.f64.abs(y.y), std.f64.abs(y_next.y))
+        let sz = atol + rtol * std.f64.max(std.f64.abs(y.z), std.f64.abs(y_next.z))
+        std.f64.max(std.f64.abs(err.x) / sx, std.f64.max(std.f64.abs(err.y) / sy, std.f64.abs(err.z) / sz))
+    }
+}
+
+impl sim.InnerProduct for StiffAPState {
+    fn dot(a: StiffAPState, b: StiffAPState) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+    fn jvp(f: (f64, StiffAPState) -> StiffAPState, t: f64, y: StiffAPState, f0: StiffAPState, dt: f64, v: StiffAPState) -> (StiffAPState, u64) {
+        sim.finite_difference_jvp(f, t, y, f0, dt, v)
+    }
+    fn precondition(r: StiffAPState) -> StiffAPState { r }
+}
+
+// Diagonal approximate inverse of I - a J, rebuilt at the current (t, y, a) once per attempt.
+impl sim.AdaptivePreconditioner<(f64, f64, f64)> for StiffAPState {
+    fn prepare(f: (f64, StiffAPState) -> StiffAPState, t: f64, y: StiffAPState, f0: StiffAPState, a: f64) -> (Option<(f64, f64, f64)>, u64) {
+        let d = 1.4901161193847656e-08
+        let fx = f(t, StiffAPState { x: y.x + d, y: y.y, z: y.z })
+        let fy = f(t, StiffAPState { x: y.x, y: y.y + d, z: y.z })
+        let fz = f(t, StiffAPState { x: y.x, y: y.y, z: y.z + d })
+        let jx = (fx.x - f0.x) / d
+        let jy = (fy.y - f0.y) / d
+        let jz = (fz.z - f0.z) / d
+        let wx = 1.0 - a * jx
+        let wy = 1.0 - a * jy
+        let wz = 1.0 - a * jz
+        if wx == 0.0 || wy == 0.0 || wz == 0.0 {
+            return (.None, 3u64)
+        }
+        (.Some((1.0 / wx, 1.0 / wy, 1.0 / wz)), 3u64)
+    }
+    fn apply(m: (f64, f64, f64), r: StiffAPState) -> StiffAPState {
+        StiffAPState { x: r.x * m.0, y: r.y * m.1, z: r.z * m.2 }
+    }
+}
+
+priv fn stiff_ap_system(t: f64, s: StiffAPState) -> StiffAPState {
+    StiffAPState { x: -1000.0 * s.x - s.y, y: -10.0 * s.y + 0.01 * s.z, z: -s.z }
+}
+
+priv fn stiff_ap_mild(t: f64, s: StiffAPState) -> StiffAPState {
+    StiffAPState { x: -2.0 * s.x, y: -s.y, z: -0.5 * s.z }
+}
+
+test "stiff_adaptive_preconditioner prepares and applies the shifted inverse with exact calls" {
+    let a = 0.002
+    let y = math.DVec2.new(1.0, 0.0)
+    let f0 = stiff_system_2d(0.0, y)
+    let (m, calls) = sim.AdaptivePreconditioner.prepare<math.DVec2>(stiff_system_2d, 0.0, y, f0, a)
+    assert calls == 2u64
+    match m {
+        .Some(factor) => {
+            let r = math.DVec2.new(1.0, -2.0)
+            let x = sim.AdaptivePreconditioner.apply<math.DVec2>(factor, r)
+            let h = 1.0e-6
+            let jx = stiff_system_2d(0.0, y.add(x.scale(h))).sub(f0).scale(1.0 / h)
+            assert near(x.sub(jx.scale(a)).sub(r).norm(), 0.0, 1.0e-9)
+        }
+        .None => assert false
+    }
+    let (s, s_calls) = sim.AdaptivePreconditioner.prepare<StiffAPState>(stiff_ap_system, 0.0, StiffAPState { x: 1.0, y: 2.0, z: 3.0 }, StiffAPState { x: -1002.0, y: -19.97, z: -3.0 }, 0.001)
+    assert s_calls == 3u64
+    match s {
+        .Some(diag) => {
+            let applied = sim.AdaptivePreconditioner.apply<StiffAPState>(diag, StiffAPState { x: 2.0, y: 4.0, z: 6.0 })
+            assert applied.x > 0.0 && applied.y > 0.0 && applied.z > 0.0
+        }
+        .None => assert false
+    }
+}
+
+test "stiff_ros23_ap factors once per attempt and beats per-iteration preconditioning" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.01, dt_max: 0.05, ..sim.Options.default() }
+    let y0 = math.DVec2.new(1.0, 0.0)
+    let direct = sim.ros23(stiff_system_2d, 0.0, y0, 1.0, opts)
+    let jf = sim.ros23_jf(stiff_system_2d, 0.0, y0, 1.0, opts)
+    let ap = sim.ros23_ap(stiff_system_2d, 0.0, y0, 1.0, opts)
+    let exact = stiff_exact_2d(1.0)
+    assert near(ap.state.x, exact.x, 1.0e-4) && near(ap.state.y, exact.y, 1.0e-4)
+    assert near(ap.state.x, direct.state.x, 1.0e-5) && near(ap.state.y, direct.state.y, 1.0e-5)
+    assert ap.steps == direct.steps && ap.rejected == direct.rejected
+    assert ap.stop == sim.StopReason.ReachedEnd && ap.t == 1.0
+    // One factor (2 FD calls) per attempt in ros23_ap vs one per BiCGSTAB half-iteration in
+    // ros23_jf: at least 6 fewer field calls per attempt (3 solves x 1 half-iteration x 2 calls).
+    assert ap.steps == jf.steps && ap.rejected == jf.rejected
+    assert jf.nfev - ap.nfev >= 6u64 * (ap.steps + ap.rejected)
+    assert ap.nfev <= 3u64 + 11u64 * (ap.steps + ap.rejected)
+
+    let step_opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.01, ..sim.Options.default() }
+    let ap_step = sim.ros23_ap_step(stiff_forced, 0.0, 1.0, 0.01, step_opts)
+    let direct_step = sim.ros23_step(stiff_forced, 0.0, 1.0, 0.01, step_opts)
+    assert ap_step.error <= 1.0 && std.f64.is_finite(ap_step.dt_next)
+    assert near(ap_step.state, direct_step.state, 1.0e-12)
+    assert near(ap_step.error, direct_step.error, 1.0e-12)
+    let mid = ap_step.dense.eval(0.5)
+    let exact_mid = 0.005 - 1.0 + 2.0 * std.f64.exp(-0.005)
+    assert near(ap_step.state, 0.01 - 1.0 + 2.0 * std.f64.exp(-0.01), 1.0e-5)
+    assert near(mid, exact_mid, 1.0e-5)
+}
+
+// Closed-form solution of stiff_ap_system with (x0, y0, z0) = (1, 2, 3) at time t.
+priv fn stiff_ap_exact(t: f64) -> StiffAPState {
+    let e1 = std.f64.exp(-t)
+    let e10 = std.f64.exp(-10.0 * t)
+    let e1000 = std.f64.exp(-1000.0 * t)
+    let z = 3.0 * e1
+    let y = 2.0 * e10 + (0.03 / 9.0) * (e1 - e10)
+    let x = e1000 - 2.0 * (e10 - e1000) / 990.0 - (0.03 / 9.0) * ((e1 - e1000) / 999.0 - (e10 - e1000) / 990.0)
+    StiffAPState { x, y, z }
+}
+
+test "stiff_ros23_ap supports custom adaptive preconditioner states and exact call counts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.01, dt_max: 0.02, ..sim.Options.default() }
+    let y0 = StiffAPState { x: 1.0, y: 2.0, z: 3.0 }
+    let calls: u64 = 0
+    let rep = sim.ros23_ap({ (t: f64, s: StiffAPState) -> StiffAPState => { calls += 1; stiff_ap_system(t, s) } }, 0.0, y0, 1.0, opts)
+    assert rep.stop == sim.StopReason.ReachedEnd && rep.t == 1.0 && rep.steps > 0u64
+    assert rep.nfev == calls
+    let exact1 = stiff_ap_exact(1.0)
+    assert near(rep.state.x, exact1.x, 1.0e-4)
+    assert near(rep.state.y, exact1.y, 1.0e-4)
+    assert near(rep.state.z, exact1.z, 1.0e-4)
+
+    // One diagonal factor (3 f calls) per attempt, regardless of BiCGSTAB iterations: 1 time
+    // derivative + 3 factor + 2 stage + JVP calls. Rebuilding the factor on every Krylov
+    // iteration would add 3 calls per half-iteration and exceed this bound.
+    let attempts = rep.steps + rep.rejected
+    assert rep.nfev >= 3u64 * attempts && rep.nfev <= 3u64 + 20u64 * attempts
+
+    let back = sim.ros23_ap(stiff_ap_mild, 0.0, y0, -0.5, opts)
+    assert back.stop == sim.StopReason.ReachedEnd && back.t == -0.5 && back.steps > 0u64
+    assert near(back.state.x, std.f64.exp(1.0), 1.0e-4)
+    assert near(back.state.y, 2.0 * std.f64.exp(0.5), 1.0e-4)
+    assert near(back.state.z, 3.0 * std.f64.exp(0.25), 1.0e-4)
+
+    let zero = sim.ros23_ap(stiff_ap_system, 2.0, y0, 2.0, opts)
+    assert zero.state.x == 1.0 && zero.state.y == 2.0 && zero.state.z == 3.0
+    assert zero.steps == 0u64 && zero.nfev == 0u64 && zero.stop == sim.StopReason.ReachedEnd
+
+    let tiny: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-14, dt0: 0.1, max_steps: 2u64, ..sim.Options.default() }
+    let exhausted = sim.ros23_ap(stiff_ap_system, 0.0, y0, 1.0, tiny)
+    assert exhausted.exhausted && exhausted.stop == sim.StopReason.MaxSteps
+    assert exhausted.steps + exhausted.rejected == 2u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_ap_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.01, ..sim.Options.default() }
+    let a = sim.ros23_ap_step(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 0.01, opts).state.x
+    let b = sim.ros23_ap(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 1.0, opts).state.y
+    let c = sim.ros23_ap(stiff_ap_system, 0.0, StiffAPState { x: 1.0, y: 2.0, z: 3.0 }, 0.1, opts).state.z
+    a + b + c
+}
+
+test "stiff_ros23_ap drivers allocate nothing" {
+    let v = stiff_ap_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

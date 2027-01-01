@@ -63,10 +63,11 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
   Newton iterations and preconditioned Krylov or direct linear solvers, plus `CVodeRootInit` for
   rootfinding and `CVodeGetDky` for dense output; ARKODE adds explicit/implicit-EXplicit
   Runge-Kutta, `SPRKStep` for symplectic systems, rootfinding, pluggable `SUNAdaptController`
-  controllers and Hermite/Lagrange dense output. `sim.ros23` and `sim.ros23_jf`
+  controllers and Hermite/Lagrange dense output. `sim.ros23`, `sim.ros23_jf` and `sim.ros23_ap`
   (docs/STIFF.md) are the small first step toward this: L-stable order-2 Rosenbrock with
-  forward-difference Jacobians for `f64`/`f32`/`DVec2`/`DVec3`/`Vec2`/`Vec3` and a matrix-free
-  BiCGSTAB path for `InnerProduct` states.
+  forward-difference Jacobians for `f64`/`f32`/`DVec2`/`DVec3`/`Vec2`/`Vec3`, a matrix-free
+  BiCGSTAB path for `InnerProduct` states, and a step-adaptive right preconditioner factored once
+  per attempt via `AdaptivePreconditioner<M>`.
 
 ## Measured notes
 

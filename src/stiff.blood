@@ -1,4 +1,4 @@
-﻿/// Stiff integration: modified Rosenbrock triple (ROS23 / ode23s / Rosenbrock23) with direct
+/// Stiff integration: modified Rosenbrock triple (ROS23 / ode23s / Rosenbrock23) with direct
 /// (`Implicit<M>`) and matrix-free (`InnerProduct` + BiCGSTAB) linear algebra.
 ///
 /// Shares `Options`, `Report`, `StopReason`, `nfev`, the automatic first step and the PI/I
@@ -147,6 +147,78 @@ impl<S: InnerProduct + Space + Copy> InnerProduct for Particle<S> {
     }
     fn precondition(r: Particle<S>) -> Particle<S> {
         Particle.new(InnerProduct.precondition<S>(r.pos), InnerProduct.precondition<S>(r.vel))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// AdaptivePreconditioner: one step-adaptive factor reused by all BiCGSTAB solves in an attempt.
+// ---------------------------------------------------------------------------------------------
+
+/// A right preconditioner for matrix-free ROS23 that is factored once per attempted step and
+/// reused by all three stage solves, instead of being rebuilt on every BiCGSTAB iteration.
+///
+/// `M` is the caller-chosen factor type (for example `(f64, f64, f64)` for a diagonal
+/// approximation of `I - a J` on a 3D custom state). `prepare` sees the current attempt's
+/// `(t, y, a)` with `a = dt * ROS23_D`, so the factor adapts to the step size and state, and
+/// returns `(Some(m), calls)` or `(None, calls)` when no usable factor exists (identity fallback).
+/// `calls` counts evaluations of `f` made inside `prepare` so `report.nfev` stays exact. Built-in
+/// scalar and vector states implement this trait by delegating to `Implicit<M>`, giving a full
+/// shifted-system inverse factor at the cost of one finite-difference Jacobian per attempt.
+pub trait AdaptivePreconditioner<M> {
+    /// Factor an approximate inverse of `W = I - a J` at `(t, y)` for the current attempt,
+    /// returning `(Some(m), calls)` or `(None, calls)` when no usable factor exists.
+    fn prepare(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, a: f64) -> (Option<M>, u64)
+    /// Apply the factored right preconditioner `m` to `r` without calling `f`.
+    fn apply(m: M, r: Self) -> Self
+}
+
+impl AdaptivePreconditioner<f64> for f64 {
+    fn prepare(f: (f64, f64) -> f64, t: f64, y: f64, f0: f64, a: f64) -> (Option<f64>, u64) {
+        Implicit.factor(f, t, y, f0, a)
+    }
+    fn apply(m: f64, r: f64) -> f64 { Implicit.solve(m, r) }
+}
+
+impl AdaptivePreconditioner<f32> for f32 {
+    fn prepare(f: (f64, f32) -> f32, t: f64, y: f32, f0: f32, a: f64) -> (Option<f32>, u64) {
+        Implicit.factor(f, t, y, f0, a)
+    }
+    fn apply(m: f32, r: f32) -> f32 { Implicit.solve(m, r) }
+}
+
+impl AdaptivePreconditioner<(math.DVec2, math.DVec2)> for math.DVec2 {
+    fn prepare(f: (f64, math.DVec2) -> math.DVec2, t: f64, y: math.DVec2, f0: math.DVec2, a: f64) -> (Option<(math.DVec2, math.DVec2)>, u64) {
+        Implicit.factor(f, t, y, f0, a)
+    }
+    fn apply(m: (math.DVec2, math.DVec2), r: math.DVec2) -> math.DVec2 {
+        Implicit.solve(m, r)
+    }
+}
+
+impl AdaptivePreconditioner<(math.DVec3, math.DVec3, math.DVec3)> for math.DVec3 {
+    fn prepare(f: (f64, math.DVec3) -> math.DVec3, t: f64, y: math.DVec3, f0: math.DVec3, a: f64) -> (Option<(math.DVec3, math.DVec3, math.DVec3)>, u64) {
+        Implicit.factor(f, t, y, f0, a)
+    }
+    fn apply(m: (math.DVec3, math.DVec3, math.DVec3), r: math.DVec3) -> math.DVec3 {
+        Implicit.solve(m, r)
+    }
+}
+
+impl AdaptivePreconditioner<(math.Vec2, math.Vec2)> for math.Vec2 {
+    fn prepare(f: (f64, math.Vec2) -> math.Vec2, t: f64, y: math.Vec2, f0: math.Vec2, a: f64) -> (Option<(math.Vec2, math.Vec2)>, u64) {
+        Implicit.factor(f, t, y, f0, a)
+    }
+    fn apply(m: (math.Vec2, math.Vec2), r: math.Vec2) -> math.Vec2 {
+        Implicit.solve(m, r)
+    }
+}
+
+impl AdaptivePreconditioner<(math.Vec3, math.Vec3, math.Vec3)> for math.Vec3 {
+    fn prepare(f: (f64, math.Vec3) -> math.Vec3, t: f64, y: math.Vec3, f0: math.Vec3, a: f64) -> (Option<(math.Vec3, math.Vec3, math.Vec3)>, u64) {
+        Implicit.factor(f, t, y, f0, a)
+    }
+    fn apply(m: (math.Vec3, math.Vec3, math.Vec3), r: math.Vec3) -> math.Vec3 {
+        Implicit.solve(m, r)
     }
 }
 
@@ -326,6 +398,126 @@ priv fn bicgstab<S: InnerProduct + Space + Copy>(
         let r_next = s.sub(tvec.scale(omega))
         continue(i + 1u64, r_next, p_next, v_next, rho, alpha, omega, x_next, calls_t)
     }
+}
+
+/// Matrix-free BiCGSTAB using a pre-factored right preconditioner `m: Option<M>` built once per
+/// ROS23 attempt. A `.None` factor falls back to identity with zero extra field calls. Identical
+/// to `bicgstab` otherwise; `calls` counts only the `InnerProduct.jvp` evaluations.
+priv fn bicgstab_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f0: S,
+    dt: f64,
+    a: f64,
+    b: S,
+    m: Option<M>,
+) -> (S, bool, u64) {
+    let bnorm = b.norm()
+    if bnorm == 0.0 {
+        return (Space.zero(), true, 0u64)
+    }
+    if !(bnorm > 0.0) || !finite(bnorm) {
+        return (Space.zero(), false, 0u64)
+    }
+    let tol = InnerProduct.krylov_tolerance<S>() * bnorm
+    let r_hat = b.clone()
+    loop (
+        i: u64 = 0u64,
+        r: S = b.clone(),
+        p: S = Space.zero(),
+        v: S = Space.zero(),
+        rho_old: f64 = 1.0,
+        alpha_old: f64 = 1.0,
+        omega_old: f64 = 1.0,
+        x: S = Space.zero(),
+        calls: u64 = 0u64,
+    ) {
+        if r.norm() <= tol {
+            break (x, true, calls)
+        }
+        if i >= LIN_MAX_ITER {
+            break (x, false, calls)
+        }
+        let rho = InnerProduct.dot(r_hat, r)
+        if rho == 0.0 || !finite(rho) {
+            break (x, false, calls)
+        }
+        let p_next = if i == 0u64 {
+            r.clone()
+        } else {
+            let beta = (rho / rho_old) * (alpha_old / omega_old)
+            r.add(p.sub(v.scale(omega_old)).scale(beta))
+        }
+        let p_hat = match m {
+            .Some(mf) => AdaptivePreconditioner.apply<S>(mf, p_next),
+            .None => p_next.clone(),
+        }
+        let (jp, cp) = InnerProduct.jvp<S>(f, t, y, f0, dt, p_hat)
+        let calls_p = calls + cp
+        let v_next = p_hat.sub(jp.scale(a))
+        let denom = InnerProduct.dot(r_hat, v_next)
+        if denom == 0.0 || !finite(denom) {
+            break (x, false, calls_p)
+        }
+        let alpha = rho / denom
+        let s = r.sub(v_next.scale(alpha))
+        if s.norm() <= tol {
+            break (x.add(p_hat.scale(alpha)), true, calls_p)
+        }
+        let s_hat = match m {
+            .Some(mf) => AdaptivePreconditioner.apply<S>(mf, s),
+            .None => s.clone(),
+        }
+        let (jt, ct) = InnerProduct.jvp<S>(f, t, y, f0, dt, s_hat)
+        let calls_t = calls_p + ct
+        let tvec = s_hat.sub(jt.scale(a))
+        let tt = InnerProduct.dot(tvec, tvec)
+        if !(tt > 0.0) || !finite(tt) {
+            break (x, false, calls_t)
+        }
+        let omega = InnerProduct.dot(tvec, s) / tt
+        if omega == 0.0 || !finite(omega) {
+            break (x, false, calls_t)
+        }
+        let x_next = x.add(p_hat.scale(alpha)).add(s_hat.scale(omega))
+        let r_next = s.sub(tvec.scale(omega))
+        continue(i + 1u64, r_next, p_next, v_next, rho, alpha, omega, x_next, calls_t)
+    }
+}
+
+/// One modified Rosenbrock triple step with one step-adaptive preconditioner factor reused by
+/// all three matrix-free stage solves. Returns `(y_next, err, f2, ok, calls)`.
+priv fn ros23_ap_core<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f0: S,
+    dt: f64,
+) -> (S, S, S, bool, u64) {
+    let (ft, time_calls) = fd_time(f, t, y, f0, dt)
+    let a = dt * ROS23_D
+    let (m, factor_calls) = AdaptivePreconditioner.prepare<S>(f, t, y, f0, a)
+    let (k1, ok1, c1) = bicgstab_ap(f, t, y, f0, dt, a, f0.add(ft.scale(a)), m)
+    if !ok1 {
+        return (Space.zero(), Space.zero(), Space.zero(), false, time_calls + factor_calls + c1)
+    }
+    let f1 = f(t + 0.5 * dt, y.add(k1.scale(0.5 * dt)))
+    let (k2s, ok2, c2) = bicgstab_ap(f, t, y, f0, dt, a, f1.sub(k1), m)
+    if !ok2 {
+        return (Space.zero(), Space.zero(), Space.zero(), false, time_calls + factor_calls + c1 + 1u64 + c2)
+    }
+    let k2 = k2s.add(k1)
+    let yn = y.add(k2.scale(dt))
+    let f2 = f(t + dt, yn)
+    let rhs3 = f2.sub(k2.sub(f1).scale(ROS23_E32)).sub(k1.sub(f0).scale(2.0)).add(ft.scale(a))
+    let (k3, ok3, c3) = bicgstab_ap(f, t, y, f0, dt, a, rhs3, m)
+    let used = time_calls + factor_calls + c1 + c2 + c3 + 2u64
+    if !ok3 {
+        return (Space.zero(), Space.zero(), Space.zero(), false, used)
+    }
+    let err = k1.sub(k2.scale(2.0)).add(k3).scale(dt / 6.0)
+    (yn, err, f2, true, used)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1309,5 +1501,106 @@ pub fn ros23_jf_times<S: InnerProduct + Space + Copy>(
             continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used, next)
         }
         continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used, next)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Adaptive-preconditioned matrix-free ROS23 drivers.
+// ---------------------------------------------------------------------------------------------
+
+/// One modified Rosenbrock triple (ode23s / Rosenbrock23) step of signed size `dt` from
+/// `(t, y)`, matrix-free with a step-adaptive right preconditioner.
+///
+/// `S.prepare` factors an approximate inverse of `W = I - dt * ROS23_D * J` once for this
+/// attempt and `S.apply` reuses that factor across all three BiCGSTAB stage solves. Built-in
+/// scalar and vector states get the full shifted-system inverse from `Implicit<M>` (one FD
+/// Jacobian instead of one per Krylov iteration); custom larger states implement
+/// `AdaptivePreconditioner<M>` with a cheap approximate factor. A `.None` factor falls back to
+/// identity without failing the step. Same tableau, error estimate and cubic Hermite `dense`
+/// output as `ros23_step`; `S: InnerProduct` supplies the inner product and JVP.
+pub fn ros23_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    options: Options,
+) -> Ros23Step<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let f0 = f(t, y)
+    let (yn, err, f2, ok, _) = ros23_ap_core(f, t, y, f0, dt)
+    if ok {
+        ros23_finish(y, yn, f0, f2, err, dt, options, 0.0)
+    } else {
+        ros23_failed(dt)
+    }
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with the modified
+/// Rosenbrock triple (ode23s / Rosenbrock23), using matrix-free BiCGSTAB stage solves with
+/// one step-adaptive right preconditioner factor per attempt.
+///
+/// `S: InnerProduct` supplies the inner product and Jacobian-vector product, and
+/// `S: AdaptivePreconditioner<M>` factors a right preconditioner at every attempted `(t, y, a)`
+/// with `a = dt * ROS23_D`; that factor serves all three stage solves of the attempt, so an
+/// expensive approximate factorization is not repeated on each Krylov iteration. `M` is the
+/// factor type selected by `S`'s `AdaptivePreconditioner<M>` impl. Built-in scalar and vector
+/// states delegate to `Implicit<M>` (full shifted-system inverse); custom states can supply a
+/// diagonal or block-Jacobi factor and exact field-call counts. Shares `Options`, `Report`,
+/// `StopReason`, exact `nfev`, automatic Hairer first step, FSAL reuse and PI/I controller with
+/// `ros23_jf`. Requires the same preconditions as `ros23` (violations trap
+/// `requires_violation`).
+pub fn ros23_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = ros23_ap_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish(y, yn, f0, f2, err, h, options, err_prev)
+        } else {
+            ros23_failed(h)
+        }
+        if ok && !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if ok && attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
     }
 }

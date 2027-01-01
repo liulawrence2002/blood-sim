@@ -49,6 +49,11 @@ when singular or non-finite) plus the number of field evaluations it made. Built
 `Vec3` use `sqrt(f32 eps)` so the finite-difference step is representable in single precision.
 
 ```blood
+pub trait AdaptivePreconditioner<M> {
+    fn prepare(f: (f64, Self) -> Self, t: f64, y: Self, f0: Self, a: f64) -> (Option<M>, u64)
+    fn apply(m: M, r: Self) -> Self
+}
+
 pub const ROS23_D: f64 = 0.2928932188134524    // 1 / (2 + sqrt(2))
 pub const ROS23_E32: f64 = 7.414213562373095  // 6 + sqrt(2)
 
@@ -67,6 +72,9 @@ pub fn ros23_jf_each<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_
 pub fn ros23_jf_event<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
 pub fn ros23_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 
+pub fn ros23_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn ros23_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
 
@@ -76,6 +84,14 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
 - **Matrix-free path** (`ros23_jf`, `ros23_jf_step`): each `W^-1 b` is a BiCGSTAB solve whose
   operator applies `J` by finite-difference Jacobian-vector products. Works for any
   `InnerProduct` state, including `Particle<S>` and custom states without an `Implicit` impl.
+- **Adaptive-preconditioned matrix-free path** (`ros23_ap`, `ros23_ap_step`): `S: InnerProduct`
+  supplies the JVP and inner product, while `S: AdaptivePreconditioner<M>` factors a right
+  preconditioner once per attempted step at `(t, y, a)` with `a = dt * ROS23_D` and reuses that
+  factor for all three BiCGSTAB stage solves. Built-in scalar and vector states delegate
+  `prepare`/`apply` to `Implicit<M>` (one FD Jacobian per attempt instead of one per Krylov
+  half-iteration); custom larger states choose their own factor type `M` (for example a diagonal
+  or block-Jacobi approximation) and report the exact number of `f` calls made by `prepare`.
+  A `.None` factor falls back to identity without failing the step.
 - Both paths advance with the second-order L-stable formula (no local extrapolation) and use
   `(dt / 6) (k1 - 2 k2 + k3)` as the third-order local error estimate through
   `Space.scaled_error`. `Options.pi` selects PI or I-only control with exponent `-1/3`, the same
@@ -113,7 +129,9 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   so `f64`/`f32` cost `4`, `DVec2`/`Vec2` cost `5`, and `DVec3`/`Vec3` cost `6` calls per
   attempt); the initial evaluation and the optional automatic-first-step probe are counted too.
   Failures inside the factor are counted with the columns they made before returning `None`.
-  For `ros23_jf`, each BiCGSTAB Jacobian-vector product is counted as it happens.
+  For `ros23_jf`, each BiCGSTAB Jacobian-vector product and preconditioner factor is counted as it
+  happens; for `ros23_ap`, `prepare` calls are counted once per attempt and each BiCGSTAB JVP as
+  it happens.
 - `stop` is `ReachedEnd`, `MaxSteps`, `Stalled` or `NonFinite`. A singular or non-finite factor
   rejects the attempt and shrinks the step; if the shrink stalls, the run returns
   `stop = Stalled`. A non-finite stage/error with a valid factor stops immediately with
@@ -143,6 +161,10 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
 | 2D stiff linear (`eig -1, -1000`), `[0, 10]` | 3,050 | 436 | 436 |
 | Stiff damped particle, `[0, 10]` | 323 | no `Implicit` impl | 122 |
 
+On built-in states `ros23_ap` takes the same accepted steps as `ros23_jf` while using fewer field
+evaluations, because `AdaptivePreconditioner<M>` factors `I - a J` once per attempt instead of on
+every BiCGSTAB half-iteration.
+
 ## Limitations and follow-ups
 
 - `Implicit<M>` covers `f64`, `f32`, `math.DVec2`, `math.DVec3`, `math.Vec2` and `math.Vec3`;
@@ -151,8 +173,9 @@ These numbers were measured on the shipped ROS23 code at v0.17.0 on the developm
   built-ins choose double- or single-precision values, and custom states can override both.
   Right preconditioning is available through `InnerProduct.precondition`/`apply_preconditioner`:
   built-in vector states use the full shifted-system inverse preconditioner, scalars use
-  identity, and custom states can override either hook. Adaptive preconditioners for larger or
-  custom states remain future work.
+  identity, and custom states can override either hook. A factor reused across an entire attempt
+  is available through `AdaptivePreconditioner<M>` on `ros23_ap`/`ros23_ap_step` for larger or
+  custom states.
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.

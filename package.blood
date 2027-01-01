@@ -2,7 +2,7 @@
 /// symplectic particle mechanics. Pure Blood, zero capabilities, zero FFI.
 Package {
     name: "sim"
-    version: "0.27.1"
+    version: "0.28.0"
     src: "src"
     caps: []
     deps: [
