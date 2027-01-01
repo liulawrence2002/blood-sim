@@ -3,6 +3,19 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.34.0 - 2027-01-01
+
+### Added
+
+- Fifth-order L-stable Rodas5 Rosenbrock method: `RODAS5_GAMMA`, `rodas5_step` and `rodas5` in
+  `src/stiff.blood` (Di Marzo 1993; Hairer & Wanner, *Solving ODEs II*; coefficients match
+  OrdinaryDiffEq.jl's `Rodas5Tableau`). Eight stages share one `Implicit<M>` factor of
+  `W = I - dt * 0.19 * J` per attempt, with the embedded `k8` error estimate (`-1/5` exponent),
+  cubic Hermite `Ros23Dense` output and FSAL `f_end`. Verified fifth-order convergence,
+  L-stability, exact `nfev`, backward runs, zero span, exhaustion and zero allocation.
+- 4 new tests in `src/tests/rodas5_tests.blood` (223 total); docs updated; SIM-032 opened for
+  Rodas5 observability and events.
+
 ## 0.33.0 - 2027-01-01
 
 ### Added

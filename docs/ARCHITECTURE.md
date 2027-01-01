@@ -257,7 +257,9 @@ the `k6` embedded error estimate with exponent `-1/4`, `ros23_finish_with` for s
 control and `Ros23Dense` for cubic Hermite dense output, with `f_end` FSAL-reused.
 `rodas4_jf`/`rodas4_ap` share the same stage coefficients through `rodas4_stage_jf` /
 `rodas4_stage_ap` (BiCGSTAB and pre-factored `AdaptivePreconditioner<M>`), counting every
-Krylov field evaluation and `prepare` call in `nfev`.
+Krylov field evaluation and `prepare` call in `nfev`. `rodas5`/`rodas5_step` use the same
+`rodas4_stage` solve helper and `ros23_finish_with` controller with eight stages,
+`RODAS5_GAMMA = 0.19` and `-1/5` exponent for the `k8` error estimate.
 A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
 stage/error with a valid factor stops immediately (`NonFinite`). `ros23_times`/`ros23_jf_times`

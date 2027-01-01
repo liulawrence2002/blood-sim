@@ -1,0 +1,81 @@
+/// Hermetic tests for the fifth-order L-stable Rodas5 stiff solver.
+namespace sim.tests
+
+priv fn r5_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn r5_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+priv fn r5_prothero(t: f64, y: f64) -> f64 { -1000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+priv fn r5_fixed(f: (f64, f64) -> f64, y0: f64, steps: u64, dt: f64) -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        y: f64 = y0,
+    ) {
+        if i >= steps { break y }
+        continue(i + 1u64, t + dt, sim.rodas5_step(f, t, y, dt, opts).state)
+    }
+}
+
+test "rodas5_step converges at fifth order and is L-stable" {
+    let e20 = std.f64.abs(r5_fixed(r5_forced, 1.0, 5u64, 0.2) - r5_exact(1.0))
+    let e40 = std.f64.abs(r5_fixed(r5_forced, 1.0, 10u64, 0.1) - r5_exact(1.0))
+    let e80 = std.f64.abs(r5_fixed(r5_forced, 1.0, 20u64, 0.05) - r5_exact(1.0))
+    assert e20 > 0.0 && e20 / e40 > 20.0 && e40 / e80 > 20.0
+
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let stiff = sim.rodas5_step({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, opts)
+    assert std.f64.abs(stiff.state) < 1.0e-3
+    let dense = sim.rodas5_step(r5_forced, 0.0, 1.0, 0.05, opts).dense.eval(0.5)
+    assert near(dense, r5_exact(0.025), 1.0e-7)
+}
+
+test "rodas5 driver is accurate on stiff problems with exact call counts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let calls: u64 = 0
+    let pr = sim.rodas5({ t, y => { calls += 1; r5_prothero(t, y) } }, 0.0, 1.0, 1.0, opts)
+    assert pr.stop == sim.StopReason.ReachedEnd && pr.steps > 0u64
+    assert near(pr.state, std.f64.cos(1.0), 1.0e-4)
+    assert pr.nfev == calls
+    assert pr.nfev >= 10u64 * (pr.steps + pr.rejected) + 1u64
+    assert pr.nfev <= 10u64 * (pr.steps + pr.rejected) + 3u64
+
+    let severe = sim.rodas5(r5_prothero, 0.0, 1.0, 1.0, opts)
+    let r4 = sim.rodas4(r5_prothero, 0.0, 1.0, 1.0, opts)
+    assert severe.steps <= r4.steps
+
+    let v2 = sim.rodas5(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 1.0, opts)
+    let exact2 = stiff_exact_2d(1.0)
+    assert near(v2.state.x, exact2.x, 1.0e-4) && near(v2.state.y, exact2.y, 1.0e-4)
+    assert v2.nfev >= 11u64 * (v2.steps + v2.rejected) + 1u64
+    assert v2.nfev <= 11u64 * (v2.steps + v2.rejected) + 3u64
+
+    let back = sim.rodas5(r5_forced, 1.0, r5_exact(1.0), 0.0, opts)
+    assert back.stop == sim.StopReason.ReachedEnd && near(back.state, 1.0, 1.0e-4)
+
+    let zero = sim.rodas5(r5_forced, 2.0, 7.0, 2.0, opts)
+    assert zero.state == 7.0 && zero.t == 2.0 && zero.steps == 0u64 && zero.nfev == 0u64
+}
+
+test "rodas5 handles exhaustion" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-14, dt0: 0.1, max_steps: 2u64, ..sim.Options.default() }
+    let limited = sim.rodas5(r5_forced, 0.0, 1.0, 1.0, opts)
+    assert limited.exhausted && limited.stop == sim.StopReason.MaxSteps
+    assert limited.steps + limited.rejected == 2u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn r5_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let a = sim.rodas5_step(r5_forced, 0.0, 1.0, 0.01, opts).state
+    let b = sim.rodas5(r5_prothero, 0.0, 1.0, 1.0, opts).state
+    let c = sim.rodas5(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 1.0, opts).state.x
+    a + b + c
+}
+
+test "rodas5 drivers allocate nothing" {
+    let v = r5_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

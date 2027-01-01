@@ -2164,3 +2164,134 @@ pub fn rodas4_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: 
         continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Rodas5: fifth-order L-stable stiffly accurate Rosenbrock method (Di Marzo 1993; Hairer &
+// Wanner, Solving ODEs II). Eight stages, gamma = 0.19, one Implicit<M> factor per attempt,
+// embedded error estimate k8 = O(dt^5) and cubic Hermite Ros23Dense output.
+// Coefficients match OrdinaryDiffEq.jl's Rodas5Tableau.
+// ---------------------------------------------------------------------------------------------
+
+/// Diagonal Rosenbrock parameter of Rodas5: `gamma = 0.19`.
+pub const RODAS5_GAMMA: f64 = 0.19
+/// Step-size exponent for the fifth-order Rodas5 error estimate `k8`: `-1/5`.
+priv const RODAS5_ERROR_EXPONENT: f64 = -0.2
+
+/// One Rodas5 step. Returns `(y_next, err, f_end, calls)` with the embedded error estimate
+/// `k8` and `f_end = f(t + dt, y_next)` for Hermite dense output and FSAL reuse.
+priv fn rodas5_core<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f0: S,
+    dt: f64,
+) -> (S, S, S, u64) {
+    let (ft, time_calls) = fd_time(f, t, y, f0, dt)
+    let a = dt * RODAS5_GAMMA
+    let (fm, factor_calls) = Implicit.factor(f, t, y, f0, a)
+    let m = match fm {
+        .Some(factor) => factor,
+        .None => return (Space.zero(), Space.zero(), Space.zero(), time_calls + factor_calls),
+    }
+    let k1 = rodas4_stage(m, a, f0, ft, dt, 0.19, Space.zero())
+    let f2 = f(t + dt * 0.38, y.add(k1.scale(2.0)))
+    let k2 = rodas4_stage(m, a, f2, ft, dt, -0.1823079225333714636, k1.scale(-10.31323885133993 ))
+    let f3 = f(t + dt * 0.3878509998321533, y.add(k1.scale(3.040894194418781)).add(k2.scale(1.041747909077569)))
+    let k3 = rodas4_stage(m, a, f3, ft, dt, -0.319231832186874912, k1.scale(-21.04823117650003 ).add(k2.scale(-7.234992135176716 )))
+    let f4 = f(t + dt * 0.483971893787384, y.add(k1.scale(2.576417536461461)).add(k2.scale(1.62208306077664)).add(k3.scale(-0.9089668560264532)))
+    let k4 = rodas4_stage(m, a, f4, ft, dt, 0.3449828624725343, k1.scale(32.22751541853323 ).add(k2.scale(-4.943732386540191 )).add(k3.scale(19.44922031041879 )))
+    let f5 = f(t + dt * 0.457047700881958, y.add(k1.scale(2.760842080225597)).add(k2.scale(1.446624659844071)).add(k3.scale(-0.3036980084553738)).add(k4.scale(0.2877498600325443)))
+    let k5 = rodas4_stage(m, a, f5, ft, dt, -0.377417564392089818, k1.scale(-20.69865579590063 ).add(k2.scale(-8.816374604402768 )).add(k3.scale(1.260436877740897 )).add(k4.scale(-0.7495647613787146 )))
+    let y6 = y.add(k1.scale(-14.09640773051259)).add(k2.scale(6.925207756232704)).add(k3.scale(-41.47510893210728)).add(k4.scale(2.343771018586405)).add(k5.scale(24.13215229196062))
+    let f6 = f(t + dt, y6)
+    let k6 = rodas4_stage(m, a, f6, ft, dt, 0.0, k1.scale(-46.22004352711257 ).add(k2.scale(-17.49534862857472 )).add(k3.scale(-289.6389582892057 )).add(k4.scale(93.60855400400906 )).add(k5.scale(318.3822534212147 )))
+    let f7 = f(t + dt, y6.add(k6))
+    let k7 = rodas4_stage(m, a, f7, ft, dt, 0.0, k1.scale(34.20013733472935 ).add(k2.scale(-14.1553540271769 )).add(k3.scale(57.823356409884 )).add(k4.scale(25.83362985412365 )).add(k5.scale(1.408950972071624 )).add(k6.scale(-6.551835421242162 )))
+    let f8 = f(t + dt, y6.add(k6).add(k7))
+    let k8 = rodas4_stage(m, a, f8, ft, dt, 0.0, k1.scale(42.57076742291101 ).add(k2.scale(-13.80770672017997 )).add(k3.scale(93.98938432427124 )).add(k4.scale(18.77919633714503 )).add(k5.scale(-31.5835918722337 )).add(k6.scale(-6.685968952921985 )).add(k7.scale(-5.810979938412932 )))
+    let yn = y6.add(k6).add(k7).add(k8)
+    let f_end = f(t + dt, yn)
+    (yn, k8, f_end, time_calls + factor_calls + 8u64)
+}
+
+/// One Rodas5 step of signed size `dt` from `(t, y)` with a direct `Implicit<M>` factor of
+/// `W = I - dt * RODAS5_GAMMA * J` reused by all eight stages.
+///
+/// Fifth-order L-stable stiffly accurate Rosenbrock with embedded `k8` error estimate
+/// (step exponent `-1/5`) and cubic Hermite `dense` output. A successful attempt costs one
+/// time-derivative difference, one FD Jacobian factor (`n` field calls) and eight field
+/// evaluations (`f2`..`f8` and `f_end`); `f_end` is FSAL-reused by `rodas5`.
+pub fn rodas5_step<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    dt: f64,
+    options: Options,
+) -> Ros23Step<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let f0 = f(t, y)
+    let (yn, err, f_end, _) = rodas5_core(f, t, y, f0, dt)
+    ros23_finish_with(y, yn, f0, f_end, err, dt, options, 0.0, RODAS5_ERROR_EXPONENT)
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with the fifth-order
+/// L-stable Rodas5 Rosenbrock method, using one finite-difference factor per attempt reused
+/// by all eight stages.
+///
+/// Shares `Options`, `Report<S>`, `StopReason`, exact `nfev`, automatic Hairer first step,
+/// FSAL reuse and the PI/I controller (`-1/5` error exponent) with the other stiff drivers.
+/// Requires `S: Implicit<M>` (built in for `f64`, `f32`, `math.DVec2`, `math.DVec3`,
+/// `math.Vec2` and `math.Vec3`); a singular factor rejects the attempt and shrinks `dt`, and
+/// a non-finite stage/error stops immediately with `NonFinite`. Requires the same
+/// preconditions as `ros23` (violations trap `requires_violation`).
+pub fn rodas5<S: Implicit<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, calls) = rodas5_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS5_ERROR_EXPONENT)
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
+    }
+}

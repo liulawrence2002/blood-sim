@@ -68,7 +68,8 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
   order-4 Rosenbrock with forward-difference Jacobians for
   `f64`/`f32`/`DVec2`/`DVec3`/`Vec2`/`Vec3`, a matrix-free BiCGSTAB path for `InnerProduct`
   states, a step-adaptive right preconditioner factored once per attempt via
-  `AdaptivePreconditioner<M>`, and a six-stage fourth-order Rodas4 method.
+  `AdaptivePreconditioner<M>`, a six-stage fourth-order Rodas4 method (direct, BiCGSTAB and
+  adaptive-preconditioned), and an eight-stage fifth-order Rodas5 method.
 
 ## Measured notes
 

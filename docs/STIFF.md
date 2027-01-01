@@ -58,6 +58,7 @@ pub trait AdaptivePreconditioner<M> {
 pub const ROS23_D: f64 = 0.2928932188134524    // 1 / (2 + sqrt(2))
 pub const ROS23_E32: f64 = 7.414213562373095  // 6 + sqrt(2)
 pub const RODAS4_GAMMA: f64 = 0.25              // Rodas4 diagonal parameter
+pub const RODAS5_GAMMA: f64 = 0.19              // Rodas5 diagonal parameter
 
 pub struct Ros23Dense<S> { ... }                 // dense.eval(theta) cubic Hermite
 pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64, pub dense: Ros23Dense<S> }
@@ -90,6 +91,8 @@ pub fn rodas4_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> R
 pub fn rodas4_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
 pub fn rodas4_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas4_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas5_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn rodas5<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -166,6 +169,15 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   and `f_end = f(t + dt, y_next)` is FSAL-reused. On Prothero-Robinson `lambda = -1e5` at
   `rtol = 1e-6`, `rodas4` needs 11 steps against 541 for ROS23. Only the direct `Implicit<M>`
   path is shipped; matrix-free Rodas4 is future work.
+
+- **Fifth-order L-stable Rodas5** (`rodas5`, `rodas5_step`): eight-stage stiffly accurate
+  Rosenbrock from Di Marzo (1993) with `RODAS5_GAMMA = 0.19` and one `Implicit<M>` factor per
+  attempt reused by all stages. The embedded error estimate is `k8` (`O(dt^5)`, step exponent
+  `-1/5`), dense output is cubic Hermite `Ros23Dense`, and `f_end = f(t + dt, y_next)` is
+  FSAL-reused. A successful attempt costs `1` time derivative + `n` Jacobian columns + `8` field
+  evaluations (`f2`..`f8` and `f_end`), so `f64` costs `10`, `DVec2`/`Vec2` `11` and
+  `DVec3`/`Vec3` `12` calls per attempt. Only the direct `Implicit<M>` path is shipped;
+  matrix-free Rodas5 and its observability surface are future work.
 
 ## Diagnostics and stop reasons
 
