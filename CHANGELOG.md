@@ -3,6 +3,14 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.29.1 - 2027-01-01
+
+### Changed
+
+- Updated `package.lock` to `math` at `refs/tags/v0.0.30` via `blood pkg update` for Blood
+  `0.0.30` (CI installs the latest toolchain and refused the `v0.0.28` pin); README build tag
+  refreshed. No code or API changes; full gate verified on Blood `0.0.30`.
+
 ## 0.29.0 - 2027-01-01
 
 ### Added

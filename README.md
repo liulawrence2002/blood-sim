@@ -15,7 +15,7 @@ Pure Blood, `caps: []`, zero FFI, zero `unsafe`, and every step and driver loop 
 nothing. The only dependency is the first-party `math` package (for `DVec2`, `DVec3`, `Vec2` and
 `Vec3`).
 
-Built and tested with Blood `0.0.28`.
+Built and tested with Blood `0.0.30`.
 
 ## What's inside
 
@@ -599,10 +599,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.29.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.29.1` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.29.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.29.1 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
