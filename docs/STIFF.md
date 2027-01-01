@@ -93,6 +93,11 @@ pub fn rodas4_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy
 pub fn rodas4_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 pub fn rodas5_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas5<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas5_each<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn rodas5_times<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn rodas5_segments<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn rodas5_event<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+pub fn rodas5_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -177,7 +182,8 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   FSAL-reused. A successful attempt costs `1` time derivative + `n` Jacobian columns + `8` field
   evaluations (`f2`..`f8` and `f_end`), so `f64` costs `10`, `DVec2`/`Vec2` `11` and
   `DVec3`/`Vec3` `12` calls per attempt. Only the direct `Implicit<M>` path is shipped;
-  matrix-free Rodas5 and its observability surface are future work.
+  `rodas5_each`, `rodas5_times`, `rodas5_segments`, `rodas5_event` and `rodas5_hybrid` complete its
+  observability and event surface; matrix-free Rodas5 is future work.
 
 ## Diagnostics and stop reasons
 

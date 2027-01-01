@@ -2295,3 +2295,174 @@ pub fn rodas5<S: Implicit<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64,
         continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
     }
 }
+
+/// `rodas5` (violations trap `requires_violation`).
+pub fn rodas5_each<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    on_step: (f64, S) -> (),
+) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    on_step(t0, y0)
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, calls) = rodas5_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS5_ERROR_EXPONENT)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_next = if last { t1 } else { t + h }
+            on_step(t_next, attempt.state)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
+    }
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with the modified
+/// Rosenbrock triple (direct factor path) and call `on_sample(t, y)` at each time in `times`,
+/// using the cubic Hermite `Ros23Dense` interpolant of the accepted step that covers it.
+///
+/// `times` must be sorted in the integration direction (non-decreasing when `t1 >= t0`,
+/// non-increasing when `t1 < t0`) and lie within `[t0, t1]`; otherwise the call fails with
+/// `std.Malformed` whose `at` is the first offending index. Duplicates are allowed. Times
+/// equal to `t0` are sampled before any step from `y0`; times equal to `t1` are sampled from
+/// the final state. Multiple requested times inside one accepted step are all sampled from
+/// its dense interpolant without shrinking the step, and sampling costs no extra field
+/// evaluations because `Ros23Dense` uses the endpoint states and derivatives already computed
+/// by the attempt. Rejected attempts and failed factors never sample. If the run stops early
+/// (`report.exhausted`), later requested times are not sampled.
+///
+/// The integration itself matches `rodas5` (same controllers, automatic first step,
+/// diagnostics and exact `nfev`). `on_sample` is an inline closure or named function; it is
+/// never stored and cannot fail. Requires the same preconditions as `rodas5` (violations trap
+/// `requires_violation`).
+pub fn rodas5_times<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    times: [f64],
+    on_sample: (f64, S) -> (),
+) -> Report<S>
+    fails { std.Malformed }
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let n = times.len()
+    let forward = t1 >= t0
+    for i in 0..n {
+        let s = times[i]
+        let inside = if forward { s >= t0 && s <= t1 } else { s <= t0 && s >= t1 }
+        let ordered = i == 0u64 || if forward { times[i - 1u64] <= s } else { times[i - 1u64] >= s }
+        if !inside || !ordered {
+            fail std.Malformed { at: i }
+        }
+    }
+
+    let mut_next = 0u64
+    while mut_next < n && times[mut_next] == t0 {
+        on_sample(t0, y0)
+        mut_next += 1u64
+    }
+
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+        next: u64 = mut_next,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, calls) = rodas5_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS5_ERROR_EXPONENT)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            while next < n && (if forward { times[next] <= t_end } else { times[next] >= t_end }) {
+                let s = times[next]
+                let theta = (s - t) / h
+                let sampled = if theta == 1.0 { attempt.state.clone() } else { attempt.dense.eval(theta) }
+                on_sample(s, sampled)
+                next += 1u64
+            }
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used, next)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used, next)
+    }
+}
+

@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.35.0 - 2027-01-01
+
+### Added
+
+- Completed the Rodas5 surface: `rodas5_each`, `rodas5_times` in `src/stiff.blood`,
+  `rodas5_segments` in `src/segments.blood`, `rodas5_event` in `src/events.blood` and
+  `rodas5_hybrid` in `src/hybrid.blood`. All reuse the cubic Hermite `Ros23Dense` interpolant,
+  shared validation and `nfev` accounting with no extra field evaluations on accepted steps,
+  forward/backward runs and `std.Malformed { at }` time validation.
+- 4 new tests in `src/tests/rodas5_surface_tests.blood` (227 total) covering observer/time
+  sampling parity, contiguous signed segments, dense event direction/backward/t0 suppression,
+  hybrid Continue/Stop/Reset dispatch and zero allocation; docs updated; SIM-033 opened for
+  matrix-free Rodas5.
+
 ## 0.34.0 - 2027-01-01
 
 ### Added
