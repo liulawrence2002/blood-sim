@@ -98,6 +98,10 @@ pub fn rodas5_times<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, optio
 pub fn rodas5_segments<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
 pub fn rodas5_event<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
 pub fn rodas5_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn rodas5_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn rodas5_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas5_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn rodas5_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -183,7 +187,8 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   evaluations (`f2`..`f8` and `f_end`), so `f64` costs `10`, `DVec2`/`Vec2` `11` and
   `DVec3`/`Vec3` `12` calls per attempt. Only the direct `Implicit<M>` path is shipped;
   `rodas5_each`, `rodas5_times`, `rodas5_segments`, `rodas5_event` and `rodas5_hybrid` complete its
-  observability and event surface; matrix-free Rodas5 is future work.
+  observability and event surface, and `rodas5_jf`/`rodas5_ap` bring the same eight-stage method to
+  custom `InnerProduct` states with BiCGSTAB or a per-step adaptive preconditioner factor.
 
 ## Diagnostics and stop reasons
 
@@ -247,7 +252,7 @@ every BiCGSTAB half-iteration.
   `finite_difference_jvp` helper.
 - Requested-time sampling, accepted-step observers and terminal event drivers are available
   on all three ROS23 paths (`ros23_*`, `ros23_jf_*` and `ros23_ap_*`).
-- Higher-order stiff methods beyond `rodas4` (Radau IIA, Rodas5, BDF) are out of scope for now.
+- Higher-order stiff methods beyond `rodas5` (Radau IIA, BDF) are out of scope for now.
 
 ## References
 

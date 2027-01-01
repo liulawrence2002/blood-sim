@@ -1,0 +1,114 @@
+/// Hermetic tests for matrix-free fifth-order Rodas5 (`rodas5_jf_*`, `rodas5_ap_*`).
+namespace sim.tests
+
+priv fn r5mf_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn r5mf_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+priv fn r5mf_prothero(t: f64, y: f64) -> f64 { -1000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+priv fn r5mf_fixed_jf(f: (f64, f64) -> f64, y0: f64, steps: u64, dt: f64) -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        y: f64 = y0,
+    ) {
+        if i >= steps { break y }
+        continue(i + 1u64, t + dt, sim.rodas5_jf_step(f, t, y, dt, opts).state)
+    }
+}
+
+priv fn r5mf_fixed_ap(f: (f64, f64) -> f64, y0: f64, steps: u64, dt: f64) -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        y: f64 = y0,
+    ) {
+        if i >= steps { break y }
+        continue(i + 1u64, t + dt, sim.rodas5_ap_step(f, t, y, dt, opts).state)
+    }
+}
+
+test "matrix-free Rodas5 steps match direct Rodas5 and converge at fifth order" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let direct = sim.rodas5_step(r5mf_forced, 0.0, 1.0, 0.02, opts)
+    let jf = sim.rodas5_jf_step(r5mf_forced, 0.0, 1.0, 0.02, opts)
+    let ap = sim.rodas5_ap_step(r5mf_forced, 0.0, 1.0, 0.02, opts)
+    assert near(jf.state, direct.state, 1.0e-10) && near(jf.error, direct.error, 1.0e-10)
+    assert near(ap.state, direct.state, 1.0e-10) && near(ap.error, direct.error, 1.0e-10)
+    assert near(jf.dense.eval(0.5), direct.dense.eval(0.5), 1.0e-10)
+    assert near(ap.dense.eval(0.5), direct.dense.eval(0.5), 1.0e-10)
+
+    let e20 = std.f64.abs(r5mf_fixed_jf(r5mf_forced, 1.0, 5u64, 0.2) - r5mf_exact(1.0))
+    let e40 = std.f64.abs(r5mf_fixed_jf(r5mf_forced, 1.0, 10u64, 0.1) - r5mf_exact(1.0))
+    let e80 = std.f64.abs(r5mf_fixed_ap(r5mf_forced, 1.0, 20u64, 0.05) - r5mf_exact(1.0))
+    assert e20 > 0.0 && e20 / e40 > 20.0 && e40 / e80 > 20.0
+
+    let stiff_jf = sim.rodas5_jf_step({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, opts)
+    let stiff_ap = sim.rodas5_ap_step({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, opts)
+    assert std.f64.abs(stiff_jf.state) < 1.0e-3 && std.f64.abs(stiff_ap.state) < 1.0e-3
+}
+
+test "matrix-free Rodas5 drivers match direct path with exact call counts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let plain = sim.rodas5(r5mf_prothero, 0.0, 1.0, 1.0, opts)
+
+    let calls_jf: u64 = 0
+    let jf = sim.rodas5_jf({ t, y => { calls_jf += 1; r5mf_prothero(t, y) } }, 0.0, 1.0, 1.0, opts)
+    assert jf.stop == sim.StopReason.ReachedEnd && jf.steps > 0u64 && jf.nfev == calls_jf
+    assert near(jf.state, std.f64.cos(1.0), 1.0e-4)
+    assert jf.steps == plain.steps && near(jf.state, plain.state, 1.0e-6)
+
+    let calls_ap: u64 = 0
+    let ap = sim.rodas5_ap({ t, y => { calls_ap += 1; r5mf_prothero(t, y) } }, 0.0, 1.0, 1.0, opts)
+    assert ap.stop == sim.StopReason.ReachedEnd && ap.steps > 0u64 && ap.nfev == calls_ap
+    assert near(ap.state, std.f64.cos(1.0), 1.0e-4)
+    assert near(ap.state, plain.state, 1.0e-5)
+
+    let back = sim.rodas5_jf(r5mf_forced, 1.0, r5mf_exact(1.0), 0.0, opts)
+    assert back.stop == sim.StopReason.ReachedEnd && near(back.state, 1.0, 1.0e-4)
+    let back_ap = sim.rodas5_ap(r5mf_forced, 1.0, r5mf_exact(1.0), 0.0, opts)
+    assert back_ap.stop == sim.StopReason.ReachedEnd && near(back_ap.state, 1.0, 1.0e-4)
+
+    let zero_jf = sim.rodas5_jf(r5mf_forced, 2.0, 7.0, 2.0, opts)
+    let zero_ap = sim.rodas5_ap(r5mf_forced, 2.0, 7.0, 2.0, opts)
+    assert zero_jf.nfev == 0u64 && zero_jf.state == 7.0
+    assert zero_ap.nfev == 0u64 && zero_ap.state == 7.0
+
+    let tiny: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-14, dt0: 0.1, max_steps: 2u64, ..sim.Options.default() }
+    let exhausted = sim.rodas5_ap(r5mf_forced, 0.0, 1.0, 1.0, tiny)
+    assert exhausted.exhausted && exhausted.stop == sim.StopReason.MaxSteps
+    assert exhausted.steps + exhausted.rejected == 2u64
+}
+
+test "matrix-free Rodas5 integrates a custom two-component stiff state" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-7, atol: 1.0e-10, dt0: 0.005, ..sim.Options.default() }
+    let y0 = R4mfState { x: 1.0, y: 2.0 }
+    let calls: u64 = 0
+    let jf = sim.rodas5_jf({ t, s => { calls += 1; r4mf_field(t, s) } }, 0.0, y0, 0.5, opts)
+    assert jf.stop == sim.StopReason.ReachedEnd && jf.steps > 0u64 && jf.nfev == calls
+    assert std.f64.abs(jf.state.x) < 1.0e-3
+
+    let ap_calls: u64 = 0
+    let ap = sim.rodas5_ap({ t, s => { ap_calls += 1; r4mf_field(t, s) } }, 0.0, y0, 0.5, opts)
+    assert ap.stop == sim.StopReason.ReachedEnd && ap.steps > 0u64 && ap.nfev == ap_calls
+    assert std.f64.abs(ap.state.x) < 1.0e-3
+    assert near(ap.state.x, jf.state.x, 1.0e-4) && near(ap.state.y, jf.state.y, 1.0e-4)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn r5mf_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let a = sim.rodas5_jf_step(r5mf_forced, 0.0, 1.0, 0.01, opts).state
+    let b = sim.rodas5_ap_step(r5mf_forced, 0.0, 1.0, 0.01, opts).state
+    let c = sim.rodas5_jf(r5mf_prothero, 0.0, 1.0, 0.2, opts).state
+    let d = sim.rodas5_ap(r5mf_prothero, 0.0, 1.0, 0.2, opts).state
+    a + b + c + d
+}
+
+test "matrix-free Rodas5 drivers allocate nothing" {
+    let v = r5mf_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

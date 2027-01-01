@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.36.0 - 2027-01-01
+
+### Added
+
+- Matrix-free fifth-order Rodas5: `rodas5_jf_step`, `rodas5_jf` (BiCGSTAB with
+  `InnerProduct.jvp`) and `rodas5_ap_step`, `rodas5_ap` (one `AdaptivePreconditioner<M>` factor
+  per attempt reused by all eight stage solves) in `src/stiff.blood`. Shares the eight-stage
+  Rodas5 coefficients, `k8` error control, cubic Hermite dense output, FSAL `f_end` and exact
+  `nfev` accounting, with first-class support for custom `InnerProduct` states.
+- 4 new tests in `src/tests/rodas5_mf_tests.blood` (231 total) covering direct/step parity,
+  fifth-order convergence, L-stability, exact call counts, custom two-component stiff state,
+  backward runs, zero span, exhaustion and zero allocation; docs updated; SIM-034 opened for
+  stiff benchmarks and performance documentation.
+
 ## 0.35.0 - 2027-01-01
 
 ### Added

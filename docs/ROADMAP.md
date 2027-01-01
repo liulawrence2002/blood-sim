@@ -45,13 +45,15 @@
 | 0.33.0 | Matrix-free fourth-order Rodas4 (`rodas4_jf_step`, `rodas4_jf`, `rodas4_ap_step`, `rodas4_ap`) with BiCGSTAB and step-adaptive preconditioning for custom states |
 | 0.34.0 | Fifth-order L-stable Rodas5 (`RODAS5_GAMMA`, `rodas5_step`, `rodas5`) with eight-stage shared factor, `k8` error control, Hermite dense output and fifth-order/L-stability tests |
 | 0.35.0 | Rodas5 observability and events (`rodas5_each`, `rodas5_times`, `rodas5_segments`, `rodas5_event`, `rodas5_hybrid`) with exact driver parity and zero-allocation tests |
+| 0.36.0 | Matrix-free fifth-order Rodas5 (`rodas5_jf_step`, `rodas5_jf`, `rodas5_ap_step`, `rodas5_ap`) for custom `InnerProduct` states |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Matrix-free Rodas5, Radau IIA or BDF later, driven by the ledger.
+1. **Stiff follow-ups.** Stiff benchmark suite and performance docs, Radau IIA or BDF later,
+   driven by the ledger.
 
 ## Non-goals for now
 
