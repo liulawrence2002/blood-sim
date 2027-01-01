@@ -255,6 +255,9 @@ the `ros23_jf_*` observer, sampling and event contracts on the same core. `rodas
 use the same `Implicit<M>` factor once per attempt for six Rodas4 stages (`RODAS4_GAMMA = 0.25`),
 the `k6` embedded error estimate with exponent `-1/4`, `ros23_finish_with` for shared step
 control and `Ros23Dense` for cubic Hermite dense output, with `f_end` FSAL-reused.
+`rodas4_jf`/`rodas4_ap` share the same stage coefficients through `rodas4_stage_jf` /
+`rodas4_stage_ap` (BiCGSTAB and pre-factored `AdaptivePreconditioner<M>`), counting every
+Krylov field evaluation and `prepare` call in `nfev`.
 A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
 stage/error with a valid factor stops immediately (`NonFinite`). `ros23_times`/`ros23_jf_times`

@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.33.0 - 2027-01-01
+
+### Added
+
+- Matrix-free fourth-order Rodas4: `rodas4_jf_step`, `rodas4_jf` (BiCGSTAB with
+  `InnerProduct.jvp`) and `rodas4_ap_step`, `rodas4_ap` (one `AdaptivePreconditioner<M>` factor
+  per attempt reused by all six stage solves) in `src/stiff.blood`. All four Rodas4 paths
+  share the same stage coefficients, `k6` error control and cubic Hermite `Ros23Dense` output,
+  with exact `nfev` accounting and no extra field calls on the adaptive path's Krylov iterations.
+- 4 new tests in `src/tests/rodas4_mf_tests.blood` (219 total) covering direct/matrix-free
+  step parity, fourth-order convergence, L-stability, exact call counts, custom two-component
+  `InnerProduct`/`AdaptivePreconditioner` state, backward runs, zero span, exhaustion and zero
+  allocation; docs updated; SIM-031 opened for Radau IIA.
+
 ## 0.32.0 - 2027-01-01
 
 ### Added

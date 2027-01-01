@@ -1,0 +1,167 @@
+/// Hermetic tests for matrix-free fourth-order Rodas4 (`rodas4_jf_*`, `rodas4_ap_*`).
+namespace sim.tests
+
+priv fn r4mf_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn r4mf_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+priv fn r4mf_prothero(t: f64, y: f64) -> f64 { -1000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+@derive(Copy)
+priv struct R4mfState {
+    x: f64,
+    y: f64,
+}
+
+impl sim.Space for R4mfState {
+    fn zero() -> R4mfState { R4mfState { x: 0.0, y: 0.0 } }
+    fn add(a: R4mfState, b: R4mfState) -> R4mfState { R4mfState { x: a.x + b.x, y: a.y + b.y } }
+    fn sub(a: R4mfState, b: R4mfState) -> R4mfState { R4mfState { x: a.x - b.x, y: a.y - b.y } }
+    fn scale(a: R4mfState, s: f64) -> R4mfState { R4mfState { x: a.x * s, y: a.y * s } }
+    fn norm(a: R4mfState) -> f64 { std.f64.sqrt(a.x * a.x + a.y * a.y) }
+    fn scaled_error(err: R4mfState, y: R4mfState, y_next: R4mfState, rtol: f64, atol: f64) -> f64 {
+        let sx = atol + rtol * std.f64.max(std.f64.abs(y.x), std.f64.abs(y_next.x))
+        let sy = atol + rtol * std.f64.max(std.f64.abs(y.y), std.f64.abs(y_next.y))
+        std.f64.max(std.f64.abs(err.x) / sx, std.f64.abs(err.y) / sy)
+    }
+}
+
+impl sim.InnerProduct for R4mfState {
+    fn dot(a: R4mfState, b: R4mfState) -> f64 { a.x * b.x + a.y * b.y }
+    fn jvp(f: (f64, R4mfState) -> R4mfState, t: f64, y: R4mfState, f0: R4mfState, dt: f64, v: R4mfState) -> (R4mfState, u64) {
+        sim.finite_difference_jvp(f, t, y, f0, dt, v)
+    }
+    fn precondition(r: R4mfState) -> R4mfState { r }
+}
+
+impl sim.AdaptivePreconditioner<(f64, f64)> for R4mfState {
+    fn prepare(f: (f64, R4mfState) -> R4mfState, t: f64, y: R4mfState, f0: R4mfState, a: f64) -> (Option<(f64, f64)>, u64) {
+        let d = 1.4901161193847656e-08
+        let fx = f(t, R4mfState { x: y.x + d, y: y.y })
+        let fy = f(t, R4mfState { x: y.x, y: y.y + d })
+        let wx = 1.0 - a * (fx.x - f0.x) / d
+        let wy = 1.0 - a * (fy.y - f0.y) / d
+        if wx == 0.0 || wy == 0.0 || !std.f64.is_finite(wx) || !std.f64.is_finite(wy) {
+            return (.None, 2u64)
+        }
+        (.Some((1.0 / wx, 1.0 / wy)), 2u64)
+    }
+    fn apply(m: (f64, f64), r: R4mfState) -> R4mfState {
+        R4mfState { x: r.x * m.0, y: r.y * m.1 }
+    }
+}
+
+priv fn r4mf_field(t: f64, s: R4mfState) -> R4mfState {
+    R4mfState { x: -1000.0 * s.x - s.y, y: -10.0 * s.y + 0.01 * s.x }
+}
+
+priv fn r4mf_fixed_jf(f: (f64, f64) -> f64, y0: f64, steps: u64, dt: f64) -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        y: f64 = y0,
+    ) {
+        if i >= steps { break y }
+        continue(i + 1u64, t + dt, sim.rodas4_jf_step(f, t, y, dt, opts).state)
+    }
+}
+
+priv fn r4mf_fixed_ap(f: (f64, f64) -> f64, y0: f64, steps: u64, dt: f64) -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        y: f64 = y0,
+    ) {
+        if i >= steps { break y }
+        continue(i + 1u64, t + dt, sim.rodas4_ap_step(f, t, y, dt, opts).state)
+    }
+}
+
+test "matrix-free Rodas4 steps match direct Rodas4 and converge at fourth order" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let direct = sim.rodas4_step(r4mf_forced, 0.0, 1.0, 0.02, opts)
+    let jf = sim.rodas4_jf_step(r4mf_forced, 0.0, 1.0, 0.02, opts)
+    let ap = sim.rodas4_ap_step(r4mf_forced, 0.0, 1.0, 0.02, opts)
+    assert near(jf.state, direct.state, 1.0e-10) && near(jf.error, direct.error, 1.0e-10)
+    assert near(ap.state, direct.state, 1.0e-10) && near(ap.error, direct.error, 1.0e-10)
+    assert near(jf.dense.eval(0.5), direct.dense.eval(0.5), 1.0e-10)
+    assert near(ap.dense.eval(0.5), direct.dense.eval(0.5), 1.0e-10)
+
+    let n20 = std.f64.abs(r4mf_fixed_jf(r4mf_forced, 1.0, 20u64, 0.05) - r4mf_exact(1.0))
+    let n40 = std.f64.abs(r4mf_fixed_jf(r4mf_forced, 1.0, 40u64, 0.025) - r4mf_exact(1.0))
+    let n80 = std.f64.abs(r4mf_fixed_ap(r4mf_forced, 1.0, 80u64, 0.0125) - r4mf_exact(1.0))
+    assert n20 > 0.0 && n20 / n40 > 10.0 && n40 / n80 > 10.0
+
+    let stiff_jf = sim.rodas4_jf_step({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, opts)
+    let stiff_ap = sim.rodas4_ap_step({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, opts)
+    assert std.f64.abs(stiff_jf.state) < 1.0e-4 && std.f64.abs(stiff_ap.state) < 1.0e-4
+}
+
+test "matrix-free Rodas4 drivers are fourth-order accurate with exact call counts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let calls_jf: u64 = 0
+    let jf = sim.rodas4_jf({ t, y => { calls_jf += 1; r4mf_prothero(t, y) } }, 0.0, 1.0, 1.0, opts)
+    assert jf.stop == sim.StopReason.ReachedEnd && jf.steps > 0u64
+    assert near(jf.state, std.f64.cos(1.0), 1.0e-4)
+    assert jf.nfev == calls_jf
+    let plain_jf = sim.rodas4_jf(r4mf_prothero, 0.0, 1.0, 1.0, opts)
+    assert jf.steps == plain_jf.steps && jf.nfev == plain_jf.nfev && jf.state == plain_jf.state
+
+    let calls_ap: u64 = 0
+    let ap = sim.rodas4_ap({ t, y => { calls_ap += 1; r4mf_prothero(t, y) } }, 0.0, 1.0, 1.0, opts)
+    assert ap.stop == sim.StopReason.ReachedEnd && ap.steps > 0u64
+    assert near(ap.state, std.f64.cos(1.0), 1.0e-4)
+    assert ap.nfev == calls_ap
+    let plain_ap = sim.rodas4_ap(r4mf_prothero, 0.0, 1.0, 1.0, opts)
+    assert ap.steps == plain_ap.steps && ap.nfev == plain_ap.nfev && ap.state == plain_ap.state
+
+    let severe = sim.ros23(r4mf_prothero, 0.0, 1.0, 1.0, opts)
+    assert jf.steps < severe.steps && ap.steps < severe.steps
+
+    let back = sim.rodas4_jf(r4mf_forced, 1.0, r4mf_exact(1.0), 0.0, opts)
+    assert back.stop == sim.StopReason.ReachedEnd && near(back.state, 1.0, 1.0e-4)
+    let back_ap = sim.rodas4_ap(r4mf_forced, 1.0, r4mf_exact(1.0), 0.0, opts)
+    assert back_ap.stop == sim.StopReason.ReachedEnd && near(back_ap.state, 1.0, 1.0e-4)
+
+    let zero_jf = sim.rodas4_jf(r4mf_forced, 2.0, 7.0, 2.0, opts)
+    let zero_ap = sim.rodas4_ap(r4mf_forced, 2.0, 7.0, 2.0, opts)
+    assert zero_jf.nfev == 0u64 && zero_jf.state == 7.0
+    assert zero_ap.nfev == 0u64 && zero_ap.state == 7.0
+
+    let tiny: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-14, dt0: 0.1, max_steps: 2u64, ..sim.Options.default() }
+    let exhausted = sim.rodas4_ap(r4mf_forced, 0.0, 1.0, 1.0, tiny)
+    assert exhausted.exhausted && exhausted.stop == sim.StopReason.MaxSteps
+    assert exhausted.steps + exhausted.rejected == 2u64
+}
+
+test "matrix-free Rodas4 integrates a custom two-component stiff state" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-7, atol: 1.0e-10, dt0: 0.005, ..sim.Options.default() }
+    let y0 = R4mfState { x: 1.0, y: 2.0 }
+    let calls: u64 = 0
+    let jf = sim.rodas4_jf({ t, s => { calls += 1; r4mf_field(t, s) } }, 0.0, y0, 0.5, opts)
+    assert jf.stop == sim.StopReason.ReachedEnd && jf.steps > 0u64 && jf.nfev == calls
+    assert std.f64.abs(jf.state.x) < 1.0e-3
+
+    let ap_calls: u64 = 0
+    let ap = sim.rodas4_ap({ t, s => { ap_calls += 1; r4mf_field(t, s) } }, 0.0, y0, 0.5, opts)
+    assert ap.stop == sim.StopReason.ReachedEnd && ap.steps > 0u64 && ap.nfev == ap_calls
+    assert std.f64.abs(ap.state.x) < 1.0e-3
+    assert near(ap.state.x, jf.state.x, 1.0e-4) && near(ap.state.y, jf.state.y, 1.0e-4)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn r4mf_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let a = sim.rodas4_jf_step(r4mf_forced, 0.0, 1.0, 0.01, opts).state
+    let b = sim.rodas4_ap_step(r4mf_forced, 0.0, 1.0, 0.01, opts).state
+    let c = sim.rodas4_jf(r4mf_prothero, 0.0, 1.0, 0.2, opts).state
+    let d = sim.rodas4_ap(r4mf_prothero, 0.0, 1.0, 0.2, opts).state
+    a + b + c + d
+}
+
+test "matrix-free Rodas4 drivers allocate nothing" {
+    let v = r4mf_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

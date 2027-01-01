@@ -1926,3 +1926,241 @@ pub fn rodas4<S: Implicit<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64,
         continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Matrix-free fourth-order Rodas4: BiCGSTAB and adaptive-preconditioned paths.
+// ---------------------------------------------------------------------------------------------
+
+/// One matrix-free Rodas4 stage solve by BiCGSTAB: `(I - a J) k = a * rhs`.
+priv fn rodas4_stage_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64, a: f64, rhs: S) -> (Option<S>, u64) {
+    let (k, ok, c) = bicgstab(f, t, y, f0, dt, a, rhs)
+    if ok { (.Some(k.scale(a)), c) } else { (.None, c) }
+}
+
+/// One adaptive-preconditioned Rodas4 stage solve: `(I - a J) k = a * rhs` with a factored
+/// `Option<M>` right preconditioner shared across all six stages.
+priv fn rodas4_stage_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64, a: f64, rhs: S, m: Option<M>) -> (Option<S>, u64) {
+    let (k, ok, c) = bicgstab_ap(f, t, y, f0, dt, a, rhs, m)
+    if ok { (.Some(k.scale(a)), c) } else { (.None, c) }
+}
+
+/// One BiCGSTAB Rodas4 step. Returns `(y_next, err, f_end, ok, calls)` with `err = k6`.
+priv fn rodas4_jf_core<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64) -> (S, S, S, bool, u64) {
+    let (ft, time_calls) = fd_time(f, t, y, f0, dt)
+    let a = dt * RODAS4_GAMMA
+    let calls = time_calls
+
+    let (mk1, c1) = rodas4_stage_jf(f, t, y, f0, dt, a, f0.add(ft.scale(dt * 0.25)))
+    calls += c1
+    let k1 = match mk1 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f2 = f(t + dt * 0.386, y.add(k1.scale(1.544)))
+    let (mk2, c2) = rodas4_stage_jf(f, t, y, f0, dt, a, f2.add(ft.scale(dt * -0.1043)).add(k1.scale(-5.6688 / dt)))
+    calls += c2 + 1u64
+    let k2 = match mk2 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f3 = f(t + dt * 0.21, y.add(k1.scale(0.9466785280815826)).add(k2.scale(0.2557011698983284)))
+    let (mk3, c3) = rodas4_stage_jf(f, t, y, f0, dt, a, f3.add(ft.scale(dt * 0.1035)).add(k1.scale(-2.430093356833875 / dt).add(k2.scale(-0.2063599157091915 / dt))))
+    calls += c3 + 1u64
+    let k3 = match mk3 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f4 = f(t + dt * 0.63, y.add(k1.scale(3.314825187068521)).add(k2.scale(2.896124015972201)).add(k3.scale(0.9986419139977817)))
+    let (mk4, c4) = rodas4_stage_jf(f, t, y, f0, dt, a, f4.add(ft.scale(dt * -0.0362)).add(k1.scale(-0.1073529058151375 / dt).add(k2.scale(-9.594562251023355 / dt)).add(k3.scale(-20.47028614809616 / dt))))
+    calls += c4 + 1u64
+    let k4 = match mk4 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f5 = f(t + dt, y.add(k1.scale(1.221224509226641)).add(k2.scale(6.019134481288629)).add(k3.scale(12.53708332932087)).add(k4.scale(-0.687886036105895)))
+    let (mk5, c5) = rodas4_stage_jf(f, t, y, f0, dt, a, f5.add(k1.scale(7.496443313967647 / dt).add(k2.scale(-10.24680431464352 / dt)).add(k3.scale(-33.99990352819905 / dt)).add(k4.scale(11.7089089320616 / dt))))
+    calls += c5 + 1u64
+    let k5 = match mk5 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f6 = f(t + dt, y.add(k1.scale(1.221224509226641)).add(k2.scale(6.019134481288629)).add(k3.scale(12.53708332932087)).add(k4.scale(-0.687886036105895)).add(k5))
+    let (mk6, c6) = rodas4_stage_jf(f, t, y, f0, dt, a, f6.add(k1.scale(8.083246795921522 / dt).add(k2.scale(-7.981132988064893 / dt)).add(k3.scale(-31.52159432874371 / dt)).add(k4.scale(16.31930543123136 / dt)).add(k5.scale(-6.058818238834054 / dt))))
+    calls += c6 + 2u64
+    let k6 = match mk6 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let yn = y.add(k1.scale(1.221224509226641)).add(k2.scale(6.019134481288629)).add(k3.scale(12.53708332932087)).add(k4.scale(-0.687886036105895)).add(k5).add(k6)
+    let f_end = f(t + dt, yn)
+    (yn, k6, f_end, true, calls)
+}
+
+/// One adaptive-preconditioned Rodas4 step with one factor shared by all six stages.
+priv fn rodas4_ap_core<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t: f64, y: S, f0: S, dt: f64) -> (S, S, S, bool, u64) {
+    let (ft, time_calls) = fd_time(f, t, y, f0, dt)
+    let a = dt * RODAS4_GAMMA
+    let (mf, factor_calls) = AdaptivePreconditioner.prepare<S>(f, t, y, f0, a)
+    let calls = time_calls + factor_calls
+
+    let (mk1, c1) = rodas4_stage_ap(f, t, y, f0, dt, a, f0.add(ft.scale(dt * 0.25)), mf)
+    calls += c1
+    let k1 = match mk1 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f2 = f(t + dt * 0.386, y.add(k1.scale(1.544)))
+    let (mk2, c2) = rodas4_stage_ap(f, t, y, f0, dt, a, f2.add(ft.scale(dt * -0.1043)).add(k1.scale(-5.6688 / dt)), mf)
+    calls += c2 + 1u64
+    let k2 = match mk2 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f3 = f(t + dt * 0.21, y.add(k1.scale(0.9466785280815826)).add(k2.scale(0.2557011698983284)))
+    let (mk3, c3) = rodas4_stage_ap(f, t, y, f0, dt, a, f3.add(ft.scale(dt * 0.1035)).add(k1.scale(-2.430093356833875 / dt).add(k2.scale(-0.2063599157091915 / dt))), mf)
+    calls += c3 + 1u64
+    let k3 = match mk3 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f4 = f(t + dt * 0.63, y.add(k1.scale(3.314825187068521)).add(k2.scale(2.896124015972201)).add(k3.scale(0.9986419139977817)))
+    let (mk4, c4) = rodas4_stage_ap(f, t, y, f0, dt, a, f4.add(ft.scale(dt * -0.0362)).add(k1.scale(-0.1073529058151375 / dt).add(k2.scale(-9.594562251023355 / dt)).add(k3.scale(-20.47028614809616 / dt))), mf)
+    calls += c4 + 1u64
+    let k4 = match mk4 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f5 = f(t + dt, y.add(k1.scale(1.221224509226641)).add(k2.scale(6.019134481288629)).add(k3.scale(12.53708332932087)).add(k4.scale(-0.687886036105895)))
+    let (mk5, c5) = rodas4_stage_ap(f, t, y, f0, dt, a, f5.add(k1.scale(7.496443313967647 / dt).add(k2.scale(-10.24680431464352 / dt)).add(k3.scale(-33.99990352819905 / dt)).add(k4.scale(11.7089089320616 / dt))), mf)
+    calls += c5 + 1u64
+    let k5 = match mk5 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let f6 = f(t + dt, y.add(k1.scale(1.221224509226641)).add(k2.scale(6.019134481288629)).add(k3.scale(12.53708332932087)).add(k4.scale(-0.687886036105895)).add(k5))
+    let (mk6, c6) = rodas4_stage_ap(f, t, y, f0, dt, a, f6.add(k1.scale(8.083246795921522 / dt).add(k2.scale(-7.981132988064893 / dt)).add(k3.scale(-31.52159432874371 / dt)).add(k4.scale(16.31930543123136 / dt)).add(k5.scale(-6.058818238834054 / dt))), mf)
+    calls += c6 + 2u64
+    let k6 = match mk6 { .Some(v) => v, .None => return (Space.zero(), Space.zero(), Space.zero(), false, calls) }
+    let yn = y.add(k1.scale(1.221224509226641)).add(k2.scale(6.019134481288629)).add(k3.scale(12.53708332932087)).add(k4.scale(-0.687886036105895)).add(k5).add(k6)
+    let f_end = f(t + dt, yn)
+    (yn, k6, f_end, true, calls)
+}
+/// One matrix-free Rodas4 step of signed size `dt`, solving all six stages by BiCGSTAB with
+/// `InnerProduct` Jacobian-vector products and no factor type. Same tableau, error estimate
+/// (`k6`), step controller and cubic Hermite `dense` output as `rodas4_step`.
+pub fn rodas4_jf_step<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t: f64, y: S, dt: f64, options: Options) -> Ros23Step<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let f0 = f(t, y)
+    let (yn, err, f_end, _, _) = rodas4_jf_core(f, t, y, f0, dt)
+    ros23_finish_with(y, yn, f0, f_end, err, dt, options, 0.0, RODAS4_ERROR_EXPONENT)
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with fourth-order
+/// L-stable Rodas4, solving every stage matrix-free by BiCGSTAB with `InnerProduct` JVPs.
+///
+/// Works for any `S: InnerProduct + Space + Copy` without an `Implicit` impl, with the same
+/// `Options`, `Report<S>`, `StopReason`, automatic first step, FSAL reuse, PI/I controller
+/// (`-1/4` error exponent) and exact `nfev` (counting every Krylov field evaluation) as
+/// `rodas4`. Built-in states use `InnerProduct.apply_preconditioner` as a right preconditioner;
+/// custom states can override `jvp`, `precondition` or `apply_preconditioner`, or use
+/// `rodas4_ap` for a factor reused across all six stages. Requires the same preconditions as
+/// `rodas4` (violations trap `requires_violation`).
+pub fn rodas4_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = rodas4_jf_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS4_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
+    }
+}
+
+/// One matrix-free Rodas4 step with one step-adaptive right preconditioner factor reused by
+/// all six BiCGSTAB stage solves. Same tableau, error estimate and cubic Hermite `dense`
+/// output as `rodas4_step`; requires `S: InnerProduct + AdaptivePreconditioner<M>`.
+pub fn rodas4_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t: f64, y: S, dt: f64, options: Options) -> Ros23Step<S>
+    requires finite(t) && finite(dt) && dt != 0.0 && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0
+{
+    let f0 = f(t, y)
+    let (yn, err, f_end, _, _) = rodas4_ap_core(f, t, y, f0, dt)
+    ros23_finish_with(y, yn, f0, f_end, err, dt, options, 0.0, RODAS4_ERROR_EXPONENT)
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with fourth-order
+/// L-stable Rodas4, factoring a right preconditioner once per attempted step and reusing it
+/// across all six BiCGSTAB stage solves.
+///
+/// `AdaptivePreconditioner.prepare` sees each attempt's `(t, y, a)` with `a = dt/4` and
+/// returns `(Some(m), calls)` or `(None, calls)` for an identity fallback; its field calls are
+/// included in exact `nfev`. Built-in scalar/vector states delegate to `Implicit<M>` (full
+/// shifted inverse per attempt), while custom larger states can choose their own factor type
+/// `M`. Otherwise shares `Options`, `Report<S>`, `StopReason`, FSAL, PI/I and dense output
+/// with `rodas4`. Requires the same preconditions as `rodas4` (violations trap
+/// `requires_violation`).
+pub fn rodas4_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = rodas4_ap_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS4_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used)
+    }
+}

@@ -42,14 +42,14 @@
 | 0.30.0 | Fourth-order L-stable Rodas4 stiff method (`RODAS4_GAMMA`, `rodas4_step`, `rodas4`) with one factor per six-stage attempt, `k6` error control, Hermite dense output, convergence/L-stability/stiffness tests |
 | 0.31.0 | Dense-output segments for all stiff drivers (`ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments`) with exact driver parity and zero-allocation tests |
 | 0.32.0 | Stiff hybrid Continue/Stop/Reset callbacks (`ros23_hybrid`, `ros23_jf_hybrid`, `ros23_ap_hybrid`, `rodas4_hybrid`) on cubic Hermite dense output with probing, backward runs and exact `nfev` |
+| 0.33.0 | Matrix-free fourth-order Rodas4 (`rodas4_jf_step`, `rodas4_jf`, `rodas4_ap_step`, `rodas4_ap`) with BiCGSTAB and step-adaptive preconditioning for custom states |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Matrix-free Rodas4, Radau IIA / Rodas5 or BDF later, driven by the
-   ledger.
+1. **Stiff follow-ups.** Radau IIA / Rodas5 or BDF later, driven by the ledger.
 
 ## Non-goals for now
 

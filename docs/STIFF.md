@@ -86,6 +86,10 @@ pub fn rodas4_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t
 
 pub fn rodas4_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas4<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas4_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn rodas4_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas4_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn rodas4_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -96,6 +100,12 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
 - **Matrix-free path** (`ros23_jf`, `ros23_jf_step`): each `W^-1 b` is a BiCGSTAB solve whose
   operator applies `J` by finite-difference Jacobian-vector products. Works for any
   `InnerProduct` state, including `Particle<S>` and custom states without an `Implicit` impl.
+- **Matrix-free Rodas4** (`rodas4_jf`, `rodas4_jf_step`, `rodas4_ap`, `rodas4_ap_step`): all four
+  Rodas4 paths share the same six-stage coefficients, `k6` embedded error estimate and cubic
+  Hermite dense output. `rodas4_jf` solves each stage by BiCGSTAB with `InnerProduct.jvp` and
+  zero extra setup; `rodas4_ap` factors `AdaptivePreconditioner<M>` once per attempt and reuses
+  it across all six stage solves (built-ins delegate to `Implicit<M>`). Exact `nfev` counts
+  every Krylov field evaluation and `prepare` call, with FSAL reuse of `f_end`.
 - **Adaptive-preconditioned matrix-free path** (`ros23_ap`, `ros23_ap_step`): `S: InnerProduct`
   supplies the JVP and inner product, while `S: AdaptivePreconditioner<M>` factors a right
   preconditioner once per attempted step at `(t, y, a)` with `a = dt * ROS23_D` and reuses that
@@ -219,8 +229,7 @@ every BiCGSTAB half-iteration.
   `finite_difference_jvp` helper.
 - Requested-time sampling, accepted-step observers and terminal event drivers are available
   on all three ROS23 paths (`ros23_*`, `ros23_jf_*` and `ros23_ap_*`).
-- Higher-order stiff methods beyond `rodas4` (Radau IIA, Rodas5, BDF) and matrix-free Rodas4
-  are out of scope for now.
+- Higher-order stiff methods beyond `rodas4` (Radau IIA, Rodas5, BDF) are out of scope for now.
 
 ## References
 
