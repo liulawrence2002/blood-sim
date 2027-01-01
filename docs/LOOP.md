@@ -3,11 +3,11 @@
 Goal: keep improving `sim` through small, verified, published units until the open issue ledger
 in [ISSUES.md](ISSUES.md) is empty, while recording anything new that turns up.
 
-The loop is run by an OpenCode automation on a fixed interval (every hour). Each firing delivers a
+The loop is run by the OpenCode automation `sim continuous goal loop`
+(`aut_2c84efff30012Y56cDHr2Z7hYZ`, every hour, America/New_York). Each firing delivers a
 self-contained prompt that says to read `AGENTS.md`, this file and `docs/ISSUES.md`, then resolve
-exactly one open issue. Active automation: `sim continuous goal loop` (`aut_2c84efff30012Y56cDHr2Z7hYZ`,
-every hour, America/New_York). Pause it from OpenCode's automation controls or ask the loop
-session to pause it.
+exactly one open issue. Check its status in OpenCode's automation controls; pause it while working
+in this checkout directly so an hourly firing cannot see a dirty tree, and resume it afterwards.
 
 ## Operating rules
 
@@ -78,7 +78,7 @@ named user-facing improvement.
 
 ## Current goal
 
-Take `sim` from 0.6.x to a complete, well-tested continuous-simulation package: finish the
-DOP853 event/observer surface, decide the stiff-solver branch, support backward event runs, and
-add dense-segment output, one verified release per run. Keep the package pure-Blood, `caps: []`,
-allocation-free on hot paths, and documented in `README.md` and `docs/`.
+Finish the `sim` library at 0.27.x and beyond by working through the remaining open issue ledger
+(adaptive matrix-free preconditioners and higher-order stiff methods), one verified release per
+run. Keep the package pure-Blood, `caps: []`, allocation-free on hot paths, and documented in
+`README.md` and `docs/`.

@@ -3,6 +3,14 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.27.1 - 2027-01-01
+
+### Changed
+
+- Refreshed `docs/LOOP.md` to remove stale automation and goal wording: the hourly
+  `sim continuous goal loop` automation status is checked in OpenCode's controls (pause while
+  working directly in the checkout), and the current goal reflects the 0.27.x release line.
+
 ## 0.27.0 - 2026-12-31
 
 ### Added
