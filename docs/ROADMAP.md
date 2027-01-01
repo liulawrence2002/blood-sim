@@ -37,14 +37,14 @@
 | 0.27.0 | ROS23 terminal events (`ros23_event`, `ros23_jf_event`, `locate_event_ros23`) on cubic Hermite dense output with forward/backward, endpoint/t0 suppression, no-crossing parity, particle and zero-allocation tests |
 | 0.27.1 | Refreshed `docs/LOOP.md` automation and goal wording |
 | 0.28.0 | Step-adaptive matrix-free preconditioning (`AdaptivePreconditioner<M>`, `ros23_ap_step`, `ros23_ap`) with one factor per attempt for built-in and custom states, exact call counts and zero-allocation tests |
+| 0.29.0 | Adaptive-preconditioned ROS23 observer, requested-time sampling and terminal event drivers (`ros23_ap_each`, `ros23_ap_times`, `ros23_ap_event`) with validation, backward runs, parity and zero-allocation tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Observers, requested-time sampling and terminal events for the
-   adaptive-preconditioned ROS23 path, and higher-order stiff methods (Radau/Rodas) later.
+1. **Stiff follow-ups.** Higher-order stiff methods (Radau IIA / Rodas) later.
 
 ## Non-goals for now
 

@@ -3,6 +3,21 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.29.0 - 2027-01-01
+
+### Added
+
+- Adaptive-preconditioned ROS23 observability and events: `ros23_ap_each`,
+  `ros23_ap_times` in `src/stiff.blood` and `ros23_ap_event` in `src/events.blood` mirror the
+  `ros23_jf_*` contracts on `ros23_ap_core`, with accepted-step callbacks, requested-time
+  sampling from `Ros23Dense` (`std.Malformed { at }` validation, duplicates, forward/backward),
+  and terminal roots using the shared `Direction`/`EventOptions`/`EventReport` contract with no
+  extra field calls.
+- 4 new tests in `src/tests/stiff_tests.blood` (203 total) covering step trajectory and driver
+  parity, requested-time accuracy/validation/zero span, dense event direction/t0 suppression/
+  backward crossing and zero allocation; docs updated; SIM-027 opened for higher-order stiff
+  methods.
+
 ## 0.28.0 - 2027-01-01
 
 ### Added

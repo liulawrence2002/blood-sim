@@ -74,6 +74,9 @@ pub fn ros23_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, ti
 
 pub fn ros23_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn ros23_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn ros23_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn ros23_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn ros23_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -114,8 +117,13 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   rejected attempts and failed factors are not reported, and a run stopped early reports only
   the accepted steps before the stop. Zero span calls `on_step(t0, y0)` once with `nfev = 0`;
   a no-op observer matches `ros23`/`ros23_jf` in all report fields.
-- `ros23_event` and `ros23_jf_event` stop at the first qualifying zero of `event(t, y)` using
-  the shared `Direction`/`EventOptions`/`EventReport` contract of `rk45_event`/`rk853_event`:
+- `ros23_ap_each`, `ros23_ap_times` and `ros23_ap_event` extend the observer, requested-time
+  sampling and terminal-event contracts to the adaptive-preconditioned path, reusing the same
+  `Ros23Dense` interpolant, validation and `nfev` accounting as `ros23_jf_each`,
+  `ros23_jf_times` and `ros23_jf_event`.
+- `ros23_event`, `ros23_jf_event` and `ros23_ap_event` stop at the first qualifying zero of
+  `event(t, y)` using the shared `Direction`/`EventOptions`/`EventReport` contract of
+  `rk45_event`/`rk853_event`:
   `g(t0, y0) == 0` is suppressed, rejected attempts and failed factors do not test `event`,
   endpoint roots use the accepted state, and interior crossings are located by
   `locate_event_ros23` on `Ros23Dense` (cubic Hermite bisection, `O(dt^4)` event accuracy, no
@@ -179,9 +187,8 @@ every BiCGSTAB half-iteration.
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
-- Requested-time sampling (`ros23_times`/`ros23_jf_times`), accepted-step observers
-  (`ros23_each`/`ros23_jf_each`) and terminal event drivers (`ros23_event`/`ros23_jf_event`)
-  are available.
+- Requested-time sampling, accepted-step observers and terminal event drivers are available
+  on all three ROS23 paths (`ros23_*`, `ros23_jf_*` and `ros23_ap_*`).
 - Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
 
 ## References

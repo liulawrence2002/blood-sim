@@ -1,4 +1,4 @@
-﻿/// Hermetic tests for the stiff-integration spike: `sim.InnerProduct`, `sim.Implicit<M>`,
+/// Hermetic tests for the stiff-integration spike: `sim.InnerProduct`, `sim.Implicit<M>`,
 /// the matrix-free BiCGSTAB solve and the modified Rosenbrock triple (`sim.ros23`).
 namespace sim.tests
 
@@ -1506,5 +1506,126 @@ priv fn stiff_ap_once() -> f64 {
 
 test "stiff_ros23_ap drivers allocate nothing" {
     let v = stiff_ap_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}
+
+test "stiff_ros23_ap_each records accepted steps with driver parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, dt_max: 0.05, ..sim.Options.default() }
+    let y0 = math.DVec2.new(1.0, 0.0)
+    let ts: Vec<f64> = []
+    let ys: Vec<math.DVec2> = []
+    let rep = sim.ros23_ap_each(stiff_system_2d, 0.0, y0, 1.0, opts) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }
+    let plain = sim.ros23_ap(stiff_system_2d, 0.0, y0, 1.0, opts)
+    assert rep.steps == plain.steps && rep.rejected == plain.rejected
+    assert rep.nfev == plain.nfev && rep.state == plain.state
+    assert rep.stop == plain.stop && rep.t == plain.t
+    assert ts.len() == rep.steps + 1u64 && ys.len() == ts.len()
+    assert ts[0] == 0.0 && ts[ts.len() - 1u64] == 1.0
+    let exact = stiff_exact_2d(ts[ts.len() - 2u64])
+    assert near(ys[ys.len() - 2u64].x, exact.x, 1.0e-4) && near(ys[ys.len() - 2u64].y, exact.y, 1.0e-4)
+
+    let back_ts: Vec<f64> = []
+    let back = sim.ros23_ap_each(stiff_ap_mild, 0.0, StiffAPState { x: 1.0, y: 2.0, z: 3.0 }, -0.5, opts) { t, _ => back_ts.push(t) }
+    let back_plain = sim.ros23_ap(stiff_ap_mild, 0.0, StiffAPState { x: 1.0, y: 2.0, z: 3.0 }, -0.5, opts)
+    assert back.steps == back_plain.steps && back.nfev == back_plain.nfev
+    assert back_ts[0] == 0.0 && back_ts[back_ts.len() - 1u64] == -0.5
+    assert back_ts.len() == back.steps + 1u64
+
+    let zero_ts: Vec<f64> = []
+    let zero = sim.ros23_ap_each(stiff_system_2d, 2.0, y0, 2.0, opts) { t, _ => zero_ts.push(t) }
+    assert zero.steps == 0u64 && zero.nfev == 0u64 && zero.state == y0
+    assert zero_ts.len() == 1u64 && zero_ts[0] == 2.0
+
+    let tiny: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-14, dt0: 0.1, max_steps: 2u64, ..sim.Options.default() }
+    let exhausted_ts: Vec<f64> = []
+    let exhausted = sim.ros23_ap_each(stiff_ap_mild, 0.0, StiffAPState { x: 1.0, y: 2.0, z: 3.0 }, 1.0, tiny) { t, _ => exhausted_ts.push(t) }
+    assert exhausted.exhausted && exhausted.steps + exhausted.rejected == 2u64
+    assert exhausted_ts.len() == exhausted.steps + 1u64
+}
+
+test "stiff_ros23_ap_times samples requested times with validation and parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, dt_max: 0.05, ..sim.Options.default() }
+    let y0 = math.DVec2.new(1.0, 0.0)
+    let times: [f64] = [0.0, 0.1, 0.1, 0.5, 0.9, 1.0]
+    let samples: Vec<f64> = []
+    let rep = sim.ros23_ap_times(stiff_system_2d, 0.0, y0, 1.0, opts, times) { _, y => samples.push(y.x) }?
+    let plain = sim.ros23_ap(stiff_system_2d, 0.0, y0, 1.0, opts)
+    assert rep.steps == plain.steps && rep.nfev == plain.nfev && rep.state == plain.state
+    assert samples.len() == times.len()
+    assert near(samples[0], 1.0, 1.0e-14)
+    assert near(samples[1], stiff_exact_2d(0.1).x, 1.0e-4)
+    assert samples[1] == samples[2]
+    assert near(samples[3], stiff_exact_2d(0.5).x, 1.0e-4)
+    assert near(samples[5], stiff_exact_2d(1.0).x, 1.0e-4)
+
+    let custom_samples: Vec<f64> = []
+    let custom = sim.ros23_ap_times(stiff_ap_mild, 0.5, StiffAPState { x: 1.0, y: 2.0, z: 3.0 }, 0.0, opts, [0.5, 0.25, 0.0]) { _, s => custom_samples.push(s.x) }?
+    assert custom.stop == sim.StopReason.ReachedEnd && custom_samples.len() == 3u64
+    assert near(custom_samples[0], 1.0, 1.0e-14)
+    assert near(custom_samples[1], std.f64.exp(0.5), 1.0e-4)
+    assert near(custom_samples[2], std.f64.exp(1.0), 1.0e-4)
+
+    let bad_at = try {
+        let _ = sim.ros23_ap_times(stiff_system_2d, 0.0, y0, 1.0, opts, [0.0, 0.6, 0.4]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_at == 2u64
+
+    let zero_samples: Vec<f64> = []
+    let zero = sim.ros23_ap_times(stiff_system_2d, 1.0, y0, 1.0, opts, [1.0, 1.0]) { _, y => zero_samples.push(y.x) }?
+    assert zero.nfev == 0u64 && zero_samples.len() == 2u64 && zero_samples[0] == 1.0
+}
+
+test "stiff_ros23_ap_event finds dense roots with direction and parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, dt_max: 0.05, ..sim.Options.default() }
+    let ev = sim.EventOptions.default()
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let y0 = math.DVec2.new(1.0, 0.0)
+
+    let hit = sim.ros23_ap_event(stiff_system_2d, { _, y => y.x - 0.5 }, 0.0, y0, 1.0, opts, falling)
+    assert hit.found && hit.stop == sim.StopReason.Event && !hit.exhausted
+    // y.x = 0.5 (e^-t + e^-1000t) starts at 1 and crosses 0.5 after the fast transient.
+    assert hit.t > 0.0 && hit.t < 0.02
+    assert near(hit.state.x, 0.5, 1.0e-5)
+    assert near(hit.g, 0.0, 1.0e-5)
+    assert hit.nfev > 0u64
+
+    let missed = sim.ros23_ap_event(stiff_system_2d, { _, y => y.x - 0.5 }, 0.0, y0, 1.0, opts, rising)
+    let plain = sim.ros23_ap(stiff_system_2d, 0.0, y0, 1.0, opts)
+    assert !missed.found && missed.stop == sim.StopReason.ReachedEnd
+    assert missed.steps == plain.steps && missed.nfev == plain.nfev && missed.state == plain.state
+
+    let start_root = sim.ros23_ap_event(stiff_system_2d, { _, y => y.x - 1.0 }, 0.0, y0, 1.0, opts, falling)
+    assert !start_root.found && start_root.stop == sim.StopReason.ReachedEnd && start_root.steps > 0u64
+
+    let zero = sim.ros23_ap_event(stiff_system_2d, { _, y => y.x - 1.0 }, 2.0, y0, 2.0, opts, ev)
+    assert !zero.found && zero.nfev == 0u64 && zero.steps == 0u64 && zero.t == 2.0
+
+    let back = sim.ros23_ap_event(stiff_ap_mild, { _, s => s.x - std.f64.exp(0.5) }, 1.0, StiffAPState { x: std.f64.exp(-0.5), y: 1.0, z: 1.0 }, 0.0, opts, ev)
+    assert back.found && back.stop == sim.StopReason.Event && back.t > 0.4 && back.t < 0.6
+    assert near(back.g, 0.0, 1.0e-5)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_ap_surface_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.02, ..sim.Options.default() }
+    let a = sim.ros23_ap_each(stiff_forced, 0.0, 1.0, 0.5, opts) { _, _ => {} }.state
+    let b = try {
+        sim.ros23_ap_times(stiff_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5]) { _, _ => () }?.state
+    } catch {
+        std.Malformed { .. } => 0.0,
+    }
+    let c = sim.ros23_ap_event(stiff_forced, { t, y => y - t + 1.0 }, 0.0, 1.0, 0.5, opts, sim.EventOptions.default()).t
+    a + b + c
+}
+
+test "stiff_ros23_ap observer, sampling and event drivers allocate nothing" {
+    let v = stiff_ap_surface_once()
     assert std.f64.is_finite(v) && v != 0.0
 }
