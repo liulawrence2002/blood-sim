@@ -113,3 +113,49 @@ pub fn bench_nbody_three_bodies(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+priv fn bench_prothero(t: f64, y: f64) -> f64 { -1000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+/// ROS23 (direct factor) on Prothero-Robinson `lambda = -1000` over [0, 1].
+pub fn bench_ros23_prothero(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-6, atol: 1.0e-9, ..Options.default() }
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = ros23(bench_prothero, 0.0, 1.0, 1.0, options)
+        acc = acc ^ r.state.to_bits().wrapping_add(r.nfev)
+    }
+    acc
+}
+
+/// ROS23 (matrix-free BiCGSTAB) on the same stiff Prothero-Robinson problem.
+pub fn bench_ros23_jf_prothero(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-6, atol: 1.0e-9, ..Options.default() }
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = ros23_jf(bench_prothero, 0.0, 1.0, 1.0, options)
+        acc = acc ^ r.state.to_bits().wrapping_add(r.nfev)
+    }
+    acc
+}
+
+/// Rodas4 (six-stage, order 4) on the same stiff Prothero-Robinson problem.
+pub fn bench_rodas4_prothero(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-6, atol: 1.0e-9, ..Options.default() }
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = rodas4(bench_prothero, 0.0, 1.0, 1.0, options)
+        acc = acc ^ r.state.to_bits().wrapping_add(r.nfev)
+    }
+    acc
+}
+
+/// Rodas5 (eight-stage, order 5) on the same stiff Prothero-Robinson problem.
+pub fn bench_rodas5_prothero(mut b: std.perf.Bencher) -> u64 {
+    let options: Options = Options { rtol: 1.0e-6, atol: 1.0e-9, ..Options.default() }
+    let acc: u64 = 0u64
+    while b.step() {
+        let r = rodas5(bench_prothero, 0.0, 1.0, 1.0, options)
+        acc = acc ^ r.state.to_bits().wrapping_add(r.nfev)
+    }
+    acc
+}

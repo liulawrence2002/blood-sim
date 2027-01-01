@@ -3,6 +3,17 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.37.0 - 2027-01-01
+
+### Changed
+
+- Added four stiff benchmarks (`bench_ros23_prothero`, `bench_ros23_jf_prothero`,
+  `bench_rodas4_prothero`, `bench_rodas5_prothero`) to `src/bench.blood` and recorded an 11-benchmark
+  baseline (`docs/benchmarks/baseline-windows-x86_64-2027-01-01.json`) with medians, p95, peak RSS
+  and zero-allocation counters on Blood `0.0.30`. `docs/BENCHMARKS.md` documents the stiff
+  comparison (Rodas5 is ~8.6x faster than ROS23 on Prothero-Robinson at `rtol = 1e-6`) and the
+  updated compare workflow; SIM-035 opened for higher-order symplectic mechanics.
+
 ## 0.36.0 - 2027-01-01
 
 ### Added

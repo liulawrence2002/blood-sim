@@ -46,14 +46,15 @@
 | 0.34.0 | Fifth-order L-stable Rodas5 (`RODAS5_GAMMA`, `rodas5_step`, `rodas5`) with eight-stage shared factor, `k8` error control, Hermite dense output and fifth-order/L-stability tests |
 | 0.35.0 | Rodas5 observability and events (`rodas5_each`, `rodas5_times`, `rodas5_segments`, `rodas5_event`, `rodas5_hybrid`) with exact driver parity and zero-allocation tests |
 | 0.36.0 | Matrix-free fifth-order Rodas5 (`rodas5_jf_step`, `rodas5_jf`, `rodas5_ap_step`, `rodas5_ap`) for custom `InnerProduct` states |
+| 0.37.0 | Stiff benchmark suite (ROS23/Rodas4/Rodas5) and measured 11-benchmark baseline in `docs/BENCHMARKS.md` |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Stiff benchmark suite and performance docs, Radau IIA or BDF later,
-   driven by the ledger.
+1. **Mechanics and stiff follow-ups.** Higher-order symplectic composition, matrix-free stiff
+   observability, Radau IIA or BDF later, driven by the ledger.
 
 ## Non-goals for now
 
