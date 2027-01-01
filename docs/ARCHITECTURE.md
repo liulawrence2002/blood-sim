@@ -14,7 +14,7 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23 stepper/drivers (direct + BiCGSTAB + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling
+  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23 stepper/drivers (direct + BiCGSTAB + adaptive-preconditioned), Rodas4 fourth-order stiff driver, cubic Hermite dense output, observers, requested-time sampling
   events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 / ros23_event / ros23_jf_event / ros23_ap_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 callbacks
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
@@ -237,7 +237,10 @@ counts each BiCGSTAB JVP). `ros23_ap`/`ros23_ap_step` use the same matrix-free t
 `AdaptivePreconditioner.prepare` once per attempt and share that factor across all three BiCGSTAB
 solves via `apply` (built-ins delegate to `Implicit<M>`; `.None` falls back to identity), counting
 `prepare` calls and JVPs in `nfev`. `ros23_ap_each`, `ros23_ap_times` and `ros23_ap_event` mirror
-the `ros23_jf_*` observer, sampling and event contracts on the same core.
+the `ros23_jf_*` observer, sampling and event contracts on the same core. `rodas4`/`rodas4_step`
+use the same `Implicit<M>` factor once per attempt for six Rodas4 stages (`RODAS4_GAMMA = 0.25`),
+the `k6` embedded error estimate with exponent `-1/4`, `ros23_finish_with` for shared step
+control and `Ros23Dense` for cubic Hermite dense output, with `f_end` FSAL-reused.
 A singular/non-finite factor makes the attempt fail (`ok = false`),
 so the driver shrinks `dt` until retry succeeds or the step stalls (`Stalled`); a non-finite
 stage/error with a valid factor stops immediately (`NonFinite`). `ros23_times`/`ros23_jf_times`

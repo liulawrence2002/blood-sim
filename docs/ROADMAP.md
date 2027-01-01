@@ -38,13 +38,16 @@
 | 0.27.1 | Refreshed `docs/LOOP.md` automation and goal wording |
 | 0.28.0 | Step-adaptive matrix-free preconditioning (`AdaptivePreconditioner<M>`, `ros23_ap_step`, `ros23_ap`) with one factor per attempt for built-in and custom states, exact call counts and zero-allocation tests |
 | 0.29.0 | Adaptive-preconditioned ROS23 observer, requested-time sampling and terminal event drivers (`ros23_ap_each`, `ros23_ap_times`, `ros23_ap_event`) with validation, backward runs, parity and zero-allocation tests |
+| 0.29.1 | `package.lock` updated to `math` `v0.0.30` for the Blood 0.0.30 CI toolchain |
+| 0.30.0 | Fourth-order L-stable Rodas4 stiff method (`RODAS4_GAMMA`, `rodas4_step`, `rodas4`) with one factor per six-stage attempt, `k6` error control, Hermite dense output, convergence/L-stability/stiffness tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Higher-order stiff methods (Radau IIA / Rodas) later.
+1. **Stiff follow-ups.** Matrix-free Rodas4, Radau IIA / Rodas5 or BDF later, driven by new
+   issues in the ledger.
 
 ## Non-goals for now
 

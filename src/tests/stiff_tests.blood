@@ -1629,3 +1629,93 @@ test "stiff_ros23_ap observer, sampling and event drivers allocate nothing" {
     let v = stiff_ap_surface_once()
     assert std.f64.is_finite(v) && v != 0.0
 }
+
+// ---------------------------------------------------------------------------------------------
+// Rodas4: fourth-order L-stable Rosenbrock method (SIM-027).
+// ---------------------------------------------------------------------------------------------
+
+priv fn stiff_rodas4_fixed<S: sim.Implicit<M> + sim.Space + Copy, M: Copy>(f: (f64, S) -> S, move y0: S, steps: u64, dt: f64) -> S {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    loop (
+        i: u64 = 0u64,
+        t: f64 = 0.0,
+        y: S = y0,
+    ) {
+        if i >= steps {
+            break y
+        }
+        continue(i + 1u64, t + dt, sim.rodas4_step(f, t, y, dt, opts).state)
+    }
+}
+
+test "stiff_rodas4_step converges at fourth order and is L-stable" {
+    let exact_end = 2.0 * std.f64.exp(-1.0)
+    let n20 = std.f64.abs(stiff_rodas4_fixed(stiff_forced, 1.0, 20u64, 0.05) - exact_end)
+    let n40 = std.f64.abs(stiff_rodas4_fixed(stiff_forced, 1.0, 40u64, 0.025) - exact_end)
+    let n80 = std.f64.abs(stiff_rodas4_fixed(stiff_forced, 1.0, 80u64, 0.0125) - exact_end)
+    assert n20 > 0.0 && n20 / n40 > 10.0 && n40 / n80 > 10.0
+
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let stiff_step = sim.rodas4_step(stiff_decay_1000, 0.0, 1.0, 1.0, opts)
+    assert std.f64.abs(stiff_step.state) < 0.01
+    let extreme = sim.rodas4_step({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, opts)
+    assert std.f64.abs(extreme.state) < 1.0e-4
+    let dense = sim.rodas4_step(stiff_forced, 0.0, 1.0, 0.05, opts).dense.eval(0.5)
+    assert near(dense, 0.025 - 1.0 + 2.0 * std.f64.exp(-0.025), 1.0e-7)
+}
+
+test "stiff_rodas4 driver is accurate on stiff systems and beats ROS23 on severe stiffness" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let pr = sim.rodas4(stiff_prothero_1000, 0.0, 1.0, 1.0, opts)
+    assert pr.stop == sim.StopReason.ReachedEnd && pr.t == 1.0 && pr.steps > 0u64
+    assert near(pr.state, std.f64.cos(1.0), 1.0e-4)
+    assert pr.nfev >= 8u64 * (pr.steps + pr.rejected) + 1u64
+    assert pr.nfev <= 8u64 * (pr.steps + pr.rejected) + 3u64
+
+    let severe_r4 = sim.rodas4(stiff_prothero_100k, 0.0, 1.0, 1.0, opts)
+    let severe_r2 = sim.ros23(stiff_prothero_100k, 0.0, 1.0, 1.0, opts)
+    assert severe_r4.stop == sim.StopReason.ReachedEnd && near(severe_r4.state, std.f64.cos(1.0), 1.0e-4)
+    assert severe_r4.steps < severe_r2.steps && severe_r4.steps < 50u64
+
+    let v2 = sim.rodas4(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 1.0, opts)
+    let exact2 = stiff_exact_2d(1.0)
+    assert near(v2.state.x, exact2.x, 1.0e-4) && near(v2.state.y, exact2.y, 1.0e-4)
+    assert v2.nfev >= 9u64 * (v2.steps + v2.rejected) + 1u64
+    assert v2.nfev <= 9u64 * (v2.steps + v2.rejected) + 3u64
+
+    let back = sim.rodas4(stiff_forced, 1.0, 2.0 * std.f64.exp(-1.0), 0.0, opts)
+    assert back.stop == sim.StopReason.ReachedEnd && near(back.state, 1.0, 1.0e-4)
+
+    let zero = sim.rodas4(stiff_forced, 2.0, 7.0, 2.0, opts)
+    assert zero.state == 7.0 && zero.t == 2.0 && zero.steps == 0u64 && zero.nfev == 0u64
+
+    let calls: u64 = 0
+    let counted = sim.rodas4({ t, y => { calls += 1; stiff_forced(t, y) } }, 0.0, 1.0, 0.1, opts)
+    assert counted.nfev == calls && counted.steps > 0u64
+}
+
+test "stiff_rodas4 handles exhaustion and singular factors" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-10, atol: 1.0e-14, dt0: 0.1, max_steps: 2u64, ..sim.Options.default() }
+    let limited = sim.rodas4(stiff_forced, 0.0, 1.0, 1.0, opts)
+    assert limited.exhausted && limited.stop == sim.StopReason.MaxSteps
+    assert limited.steps + limited.rejected == 2u64
+
+    // J = 2I and a = dt*0.25 = 0.5 gives W = 0: singular factor shrinks the step.
+    let singular: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 2.0, max_steps: 3u64, ..sim.Options.default() }
+    let blocked = sim.rodas4(stiff_double, 0.0, 1.0, 1.0, singular)
+    assert blocked.nfev > 0u64 && blocked.steps + blocked.rejected <= 3u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stiff_rodas4_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, ..sim.Options.default() }
+    let a = sim.rodas4_step(stiff_forced, 0.0, 1.0, 0.01, opts).state
+    let b = sim.rodas4(stiff_prothero_1000, 0.0, 1.0, 1.0, opts).state
+    let c = sim.rodas4(stiff_system_2d, 0.0, math.DVec2.new(1.0, 0.0), 1.0, opts).state.x
+    a + b + c
+}
+
+test "stiff_rodas4 drivers allocate nothing" {
+    let v = stiff_rodas4_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

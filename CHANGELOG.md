@@ -3,6 +3,20 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.30.0 - 2027-01-01
+
+### Added
+
+- Fourth-order L-stable Rodas4 Rosenbrock method: `RODAS4_GAMMA`, `rodas4_step` and `rodas4` in
+  `src/stiff.blood`. Six stages share one `Implicit<M>` factor of `W = I - dt/4 * J` per attempt
+  with stage increments solving `(I - a J) k_i = a * rhs_i`; the embedded `k6` error estimate
+  uses a `-1/4` step exponent, `Ros23Dense` gives cubic Hermite dense output, and `f_end` is
+  FSAL-reused by `rodas4`. Coefficients match OrdinaryDiffEq.jl's `Rodas4Tableau` (Hairer &
+  Wanner, *Solving ODEs II*, IV.7). Verified fourth-order convergence, L-stability, severe
+  stiffness efficiency (11 steps vs 541 for ROS23 on Prothero-Robinson `lambda = -1e5`), exact
+  `nfev`, backward, zero span, exhaustion and zero-allocation.
+- 4 new tests in `src/tests/stiff_tests.blood` (207 total); docs updated.
+
 ## 0.29.1 - 2027-01-01
 
 ### Changed

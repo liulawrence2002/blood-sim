@@ -2,8 +2,9 @@
 
 `src/stiff.blood` adds a stiff solver family to `sim`: the modified Rosenbrock triple
 (order 2, L-stable) from Shampine & Reichelt (1997), also known as MATLAB `ode23s` and
-OrdinaryDiffEq `Rosenbrock23`. It shares `Options`, `Report`, `StopReason`, exact `nfev`, the
-automatic Hairer first step and the PI/I controller with the explicit drivers.
+OrdinaryDiffEq `Rosenbrock23`, plus the fourth-order L-stable `rodas4` method from Hairer &
+Wanner. Both share `Options`, `Report`, `StopReason`, exact `nfev`, the automatic Hairer first
+step and the PI/I controller with the explicit drivers.
 
 ## Public surface
 
@@ -56,6 +57,7 @@ pub trait AdaptivePreconditioner<M> {
 
 pub const ROS23_D: f64 = 0.2928932188134524    // 1 / (2 + sqrt(2))
 pub const ROS23_E32: f64 = 7.414213562373095  // 6 + sqrt(2)
+pub const RODAS4_GAMMA: f64 = 0.25              // Rodas4 diagonal parameter
 
 pub struct Ros23Dense<S> { ... }                 // dense.eval(theta) cubic Hermite
 pub struct Ros23Step<S> { pub state: S, pub error: f64, pub dt_next: f64, pub dense: Ros23Dense<S> }
@@ -77,6 +79,9 @@ pub fn ros23_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: C
 pub fn ros23_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
 pub fn ros23_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 pub fn ros23_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+
+pub fn rodas4_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
+pub fn rodas4<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -130,6 +135,16 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   extra field calls). Backward runs use time-based directions; without a crossing the report
   matches `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`.
 
+- **Fourth-order L-stable Rodas4** (`rodas4`, `rodas4_step`): six-stage Rosenbrock using the
+  Hairer & Wanner / OrdinaryDiffEq.jl `Rodas4Tableau` with `RODAS4_GAMMA = 0.25`. One
+  `Implicit<M>` factor of `W = I - dt/4 * J` serves all six stages; each stage increment
+  `k_i` solves `(I - a J) k_i = a (f_i + dt d_i df/dt + C_i k / dt)` with `a = dt/4`, and
+  `y_next = y + sum b_i k_i`. The embedded third-order error estimate is `k6` (step exponent
+  `-1/4`), dense output is cubic Hermite `Ros23Dense` from endpoint states and derivatives,
+  and `f_end = f(t + dt, y_next)` is FSAL-reused. On Prothero-Robinson `lambda = -1e5` at
+  `rtol = 1e-6`, `rodas4` needs 11 steps against 541 for ROS23. Only the direct `Implicit<M>`
+  path is shipped; matrix-free Rodas4 is future work.
+
 ## Diagnostics and stop reasons
 
 - `nfev` counts every call to `f` exactly. For the direct path each successful attempt costs
@@ -139,7 +154,10 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   Failures inside the factor are counted with the columns they made before returning `None`.
   For `ros23_jf`, each BiCGSTAB Jacobian-vector product and preconditioner factor is counted as it
   happens; for `ros23_ap`, `prepare` calls are counted once per attempt and each BiCGSTAB JVP as
-  it happens.
+  it happens. For `rodas4` a successful attempt costs `1` time derivative + `n` Jacobian columns
+  + `6` field evaluations (five stage derivatives and `f_end`), so `f64` costs `8`, `DVec2`/`Vec2`
+  `9`, and `DVec3`/`Vec3` `10` calls per attempt (with `f_end` reused as the next accepted step's
+  `f0`).
 - `stop` is `ReachedEnd`, `MaxSteps`, `Stalled` or `NonFinite`. A singular or non-finite factor
   rejects the attempt and shrinks the step; if the shrink stalls, the run returns
   `stop = Stalled`. A non-finite stage/error with a valid factor stops immediately with
@@ -189,7 +207,8 @@ every BiCGSTAB half-iteration.
   `finite_difference_jvp` helper.
 - Requested-time sampling, accepted-step observers and terminal event drivers are available
   on all three ROS23 paths (`ros23_*`, `ros23_jf_*` and `ros23_ap_*`).
-- Higher-order stiff methods (Radau IIA, Rodas, BDF) are out of scope for now.
+- Higher-order stiff methods beyond `rodas4` (Radau IIA, Rodas5, BDF) and matrix-free Rodas4
+  are out of scope for now.
 
 ## References
 
