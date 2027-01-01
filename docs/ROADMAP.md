@@ -48,14 +48,15 @@
 | 0.36.0 | Matrix-free fifth-order Rodas5 (`rodas5_jf_step`, `rodas5_jf`, `rodas5_ap_step`, `rodas5_ap`) for custom `InnerProduct` states |
 | 0.37.0 | Stiff benchmark suite (ROS23/Rodas4/Rodas5) and measured baseline in `docs/BENCHMARKS.md` |
 | 0.38.0 | Sixth-order symplectic Yoshida composition (`yoshida6_step`) with order/reversibility/energy-drift tests and `bench_yoshida6_orbit` |
+| 0.39.0 | Matrix-free Rodas4/Rodas5 observability surface (`_each`, `_times`, `_segments`, `_event`, `_hybrid` on `rodas4_jf`, `rodas4_ap`, `rodas5_jf`, `rodas5_ap`) with exact `nfev`, backward and custom-state tests |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Matrix-free stiff observability/events, Radau IIA or BDF later, driven by
-   the ledger.
+1. **Stiff follow-ups.** Radau IIA or BDF methods and multi-event stiff hybrids, driven by the
+   ledger.
 
 ## Non-goals for now
 

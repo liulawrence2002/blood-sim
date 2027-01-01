@@ -1,0 +1,425 @@
+﻿/// Hermetic tests for the matrix-free Rodas4/Rodas5 observability surface.
+namespace sim.tests
+
+priv fn mfs_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn mfs_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+priv fn mfs_drop(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn mfs_ground(t: f64, y: f64) -> f64 { y }
+
+priv fn mfs_stop(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Stop }
+
+priv fn mfs_continue(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Continue }
+
+priv fn mfs_reset(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Reset(1.0) }
+
+priv fn mfs_stop_state(hit: sim.EventHit<MfsState>) -> sim.EventAction<MfsState> { sim.EventAction.Stop }
+
+@derive(Copy)
+priv struct MfsState {
+    x: f64,
+    y: f64,
+}
+
+impl sim.Space for MfsState {
+    fn zero() -> MfsState { MfsState { x: 0.0, y: 0.0 } }
+    fn add(a: MfsState, b: MfsState) -> MfsState { MfsState { x: a.x + b.x, y: a.y + b.y } }
+    fn sub(a: MfsState, b: MfsState) -> MfsState { MfsState { x: a.x - b.x, y: a.y - b.y } }
+    fn scale(a: MfsState, s: f64) -> MfsState { MfsState { x: a.x * s, y: a.y * s } }
+    fn norm(a: MfsState) -> f64 { std.f64.sqrt(a.x * a.x + a.y * a.y) }
+    fn scaled_error(err: MfsState, y: MfsState, y_next: MfsState, rtol: f64, atol: f64) -> f64 {
+        let sx = atol + rtol * std.f64.max(std.f64.abs(y.x), std.f64.abs(y_next.x))
+        let sy = atol + rtol * std.f64.max(std.f64.abs(y.y), std.f64.abs(y_next.y))
+        std.f64.max(std.f64.abs(err.x) / sx, std.f64.abs(err.y) / sy)
+    }
+}
+
+impl sim.InnerProduct for MfsState {
+    fn dot(a: MfsState, b: MfsState) -> f64 { a.x * b.x + a.y * b.y }
+    fn jvp(f: (f64, MfsState) -> MfsState, t: f64, y: MfsState, f0: MfsState, dt: f64, v: MfsState) -> (MfsState, u64) {
+        sim.finite_difference_jvp(f, t, y, f0, dt, v)
+    }
+    fn precondition(r: MfsState) -> MfsState { r }
+}
+
+impl sim.AdaptivePreconditioner<(f64, f64)> for MfsState {
+    fn prepare(f: (f64, MfsState) -> MfsState, t: f64, y: MfsState, f0: MfsState, a: f64) -> (Option<(f64, f64)>, u64) {
+        let d = 1.4901161193847656e-08
+        let fx = f(t, MfsState { x: y.x + d, y: y.y })
+        let fy = f(t, MfsState { x: y.x, y: y.y + d })
+        let wx = 1.0 - a * (fx.x - f0.x) / d
+        let wy = 1.0 - a * (fy.y - f0.y) / d
+        if wx == 0.0 || wy == 0.0 || !std.f64.is_finite(wx) || !std.f64.is_finite(wy) {
+            return (.None, 2u64)
+        }
+        (.Some((1.0 / wx, 1.0 / wy)), 2u64)
+    }
+    fn apply(m: (f64, f64), r: MfsState) -> MfsState {
+        MfsState { x: r.x * m.0, y: r.y * m.1 }
+    }
+}
+
+priv fn mfs_field(t: f64, s: MfsState) -> MfsState {
+    MfsState { x: -1000.0 * s.x - s.y, y: -10.0 * s.y + 0.01 * s.x }
+}
+
+priv fn mfs_time_event(t: f64, s: MfsState) -> f64 { t - 0.1 }
+
+test "matrix-free Rodas4 each and times drivers match rodas4_jf and rodas4_ap" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, ..sim.Options.default() }
+    let plain_jf = sim.rodas4_jf(mfs_forced, 0.0, 1.0, 1.0, opts)
+    let plain_ap = sim.rodas4_ap(mfs_forced, 0.0, 1.0, 1.0, opts)
+    let jfts: Vec<f64> = []
+    let jfys: Vec<f64> = []
+    let jf = sim.rodas4_jf_each(mfs_forced, 0.0, 1.0, 1.0, opts) { t, y =>
+        jfts.push(t)
+        jfys.push(y)
+    }
+    assert jf.steps == plain_jf.steps && jf.rejected == plain_jf.rejected
+    assert jf.nfev == plain_jf.nfev && jf.state == plain_jf.state && jf.stop == plain_jf.stop
+    assert jfts.len() == jf.steps + 1u64 && jfts[0] == 0.0 && jfts[jfts.len() - 1u64] == 1.0
+    assert near(jfys[jfys.len() - 2u64], mfs_exact(jfts[jfts.len() - 2u64]), 1.0e-7)
+
+    let apts: Vec<f64> = []
+    let apys: Vec<f64> = []
+    let ap = sim.rodas4_ap_each(mfs_forced, 0.0, 1.0, 1.0, opts) { t, y =>
+        apts.push(t)
+        apys.push(y)
+    }
+    assert ap.steps == plain_ap.steps && ap.rejected == plain_ap.rejected
+    assert ap.nfev == plain_ap.nfev && ap.state == plain_ap.state && ap.stop == plain_ap.stop
+    assert apts.len() == ap.steps + 1u64 && apts[0] == 0.0 && apts[apts.len() - 1u64] == 1.0
+    assert near(apys[apys.len() - 2u64], mfs_exact(apts[apts.len() - 2u64]), 1.0e-7)
+
+    let times: [f64] = [0.0, 0.2, 0.2, 0.5, 1.0]
+    let jfsamples: Vec<f64> = []
+    let jft = sim.rodas4_jf_times(mfs_forced, 0.0, 1.0, 1.0, opts, times) { _, y => jfsamples.push(y) }?
+    assert jft.steps == plain_jf.steps && jft.nfev == plain_jf.nfev
+    assert jfsamples.len() == times.len() && jfsamples[0] == 1.0 && jfsamples[1] == jfsamples[2]
+    assert near(jfsamples[3], mfs_exact(0.5), 1.0e-7) && near(jfsamples[4], mfs_exact(1.0), 1.0e-7)
+    let apsamples: Vec<f64> = []
+    let apt = sim.rodas4_ap_times(mfs_forced, 0.0, 1.0, 1.0, opts, times) { _, y => apsamples.push(y) }?
+    assert apt.steps == plain_ap.steps && apt.nfev == plain_ap.nfev
+    assert apsamples.len() == times.len() && near(apsamples[3], mfs_exact(0.5), 1.0e-7)
+
+    let bad_jf = try {
+        let _ = sim.rodas4_jf_times(mfs_forced, 0.0, 1.0, 1.0, opts, [0.0, 0.6, 0.4]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_jf == 2u64
+    let bad_ap = try {
+        let _ = sim.rodas4_ap_times(mfs_forced, 0.0, 1.0, 1.0, opts, [0.0, 1.5]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_ap == 1u64
+
+    let bts: Vec<f64> = []
+    let back = sim.rodas4_jf_each(mfs_forced, 1.0, mfs_exact(1.0), 0.0, opts) { t, _ => bts.push(t) }
+    assert back.stop == sim.StopReason.ReachedEnd && back.t == 0.0 && near(back.state, 1.0, 1.0e-7)
+    assert bts[0] == 1.0 && bts[bts.len() - 1u64] == 0.0
+    let bts_ap: Vec<f64> = []
+    let back_ap = sim.rodas4_ap_each(mfs_forced, 1.0, mfs_exact(1.0), 0.0, opts) { t, _ => bts_ap.push(t) }
+    assert back_ap.t == 0.0 && bts_ap[0] == 1.0 && bts_ap[bts_ap.len() - 1u64] == 0.0
+
+    let zero_jf: Vec<f64> = []
+    let zj = sim.rodas4_jf_each(mfs_forced, 2.0, 5.0, 2.0, opts) { t, _ => zero_jf.push(t) }
+    assert zj.nfev == 0u64 && zero_jf.len() == 1u64 && zero_jf[0] == 2.0
+    let zero_ap: Vec<f64> = []
+    let za = sim.rodas4_ap_each(mfs_forced, 2.0, 5.0, 2.0, opts) { t, _ => zero_ap.push(t) }
+    assert za.nfev == 0u64 && zero_ap.len() == 1u64 && zero_ap[0] == 2.0
+}
+
+test "matrix-free Rodas5 each and times drivers match rodas5_jf and rodas5_ap" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, ..sim.Options.default() }
+    let plain_jf = sim.rodas5_jf(mfs_forced, 0.0, 1.0, 1.0, opts)
+    let plain_ap = sim.rodas5_ap(mfs_forced, 0.0, 1.0, 1.0, opts)
+    let jfts: Vec<f64> = []
+    let jf = sim.rodas5_jf_each(mfs_forced, 0.0, 1.0, 1.0, opts) { t, _ => jfts.push(t) }
+    assert jf.steps == plain_jf.steps && jf.rejected == plain_jf.rejected
+    assert jf.nfev == plain_jf.nfev && jf.state == plain_jf.state && jf.stop == plain_jf.stop
+    assert jfts.len() == jf.steps + 1u64 && jfts[0] == 0.0 && jfts[jfts.len() - 1u64] == 1.0
+    let apts: Vec<f64> = []
+    let ap = sim.rodas5_ap_each(mfs_forced, 0.0, 1.0, 1.0, opts) { t, _ => apts.push(t) }
+    assert ap.steps == plain_ap.steps && ap.rejected == plain_ap.rejected
+    assert ap.nfev == plain_ap.nfev && ap.state == plain_ap.state && ap.stop == plain_ap.stop
+    assert apts.len() == ap.steps + 1u64 && apts[0] == 0.0 && apts[apts.len() - 1u64] == 1.0
+
+    let times: [f64] = [0.0, 0.2, 0.2, 0.5, 1.0]
+    let jfsamples: Vec<f64> = []
+    let jft = sim.rodas5_jf_times(mfs_forced, 0.0, 1.0, 1.0, opts, times) { _, y => jfsamples.push(y) }?
+    assert jft.steps == plain_jf.steps && jft.nfev == plain_jf.nfev
+    assert jfsamples.len() == times.len() && jfsamples[0] == 1.0 && jfsamples[1] == jfsamples[2]
+    assert near(jfsamples[3], mfs_exact(0.5), 1.0e-7) && near(jfsamples[4], mfs_exact(1.0), 1.0e-7)
+    let apsamples: Vec<f64> = []
+    let apt = sim.rodas5_ap_times(mfs_forced, 0.0, 1.0, 1.0, opts, times) { _, y => apsamples.push(y) }?
+    assert apt.steps == plain_ap.steps && apt.nfev == plain_ap.nfev
+    assert apsamples.len() == times.len() && near(apsamples[3], mfs_exact(0.5), 1.0e-7)
+
+    let bad_jf = try {
+        let _ = sim.rodas5_jf_times(mfs_forced, 0.0, 1.0, 1.0, opts, [0.0, 0.6, 0.4]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_jf == 2u64
+    let bad_ap = try {
+        let _ = sim.rodas5_ap_times(mfs_forced, 0.0, 1.0, 1.0, opts, [0.0, 1.5]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_ap == 1u64
+
+    let back = sim.rodas5_jf_each(mfs_forced, 1.0, mfs_exact(1.0), 0.0, opts, { _, _ => () })
+    assert back.stop == sim.StopReason.ReachedEnd && back.t == 0.0 && near(back.state, 1.0, 1.0e-7)
+    let back_ap = sim.rodas5_ap_each(mfs_forced, 1.0, mfs_exact(1.0), 0.0, opts, { _, _ => () })
+    assert back_ap.t == 0.0 && near(back_ap.state, 1.0, 1.0e-7)
+    let zj = sim.rodas5_jf_each(mfs_forced, 2.0, 5.0, 2.0, opts, { _, _ => () })
+    assert zj.nfev == 0u64 && zj.state == 5.0
+    let za = sim.rodas5_ap_each(mfs_forced, 2.0, 5.0, 2.0, opts, { _, _ => () })
+    assert za.nfev == 0u64 && za.state == 5.0
+}
+
+test "matrix-free Rodas4 segments, events and hybrids match direct contracts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+
+    let starts_jf: Vec<f64> = []
+    let dense_jf: Vec<sim.Ros23Dense<f64>> = []
+    let seg_jf = sim.rodas4_jf_segments(mfs_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        starts_jf.push(t)
+        dense_jf.push(d)
+    }
+    let plain_jf = sim.rodas4_jf(mfs_forced, 0.0, 1.0, 1.0, opts)
+    assert seg_jf.steps == plain_jf.steps && seg_jf.nfev == plain_jf.nfev && seg_jf.state == plain_jf.state
+    assert starts_jf.len() == seg_jf.steps && starts_jf[0] == 0.0
+    for i in 0..starts_jf.len() {
+        assert near(dense_jf[i].eval(0.5), mfs_exact(starts_jf[i] + 0.5 * dense_jf[i].dt), 1.0e-5)
+        if i > 0u64 {
+            assert near(starts_jf[i], starts_jf[i - 1u64] + dense_jf[i - 1u64].dt, 1.0e-14)
+        }
+    }
+    let starts_ap: Vec<f64> = []
+    let dense_ap: Vec<sim.Ros23Dense<f64>> = []
+    let seg_ap = sim.rodas4_ap_segments(mfs_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        starts_ap.push(t)
+        dense_ap.push(d)
+    }
+    let plain_ap = sim.rodas4_ap(mfs_forced, 0.0, 1.0, 1.0, opts)
+    assert seg_ap.steps == plain_ap.steps && seg_ap.nfev == plain_ap.nfev && seg_ap.state == plain_ap.state
+    assert starts_ap.len() == seg_ap.steps && near(dense_ap[dense_ap.len() - 1u64].eval(1.0), mfs_exact(1.0), 1.0e-5)
+
+    let hit_jf = sim.rodas4_jf_event(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling)
+    let hit_ap = sim.rodas4_ap_event(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling)
+    for h in [hit_jf, hit_ap] {
+        assert h.found && h.stop == sim.StopReason.Event && !h.exhausted
+        assert near(h.t, 1.0, 1.0e-7) && near(h.state, 0.0, 1.0e-7)
+    }
+    let miss_jf = sim.rodas4_jf_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, rising)
+    assert !miss_jf.found && miss_jf.steps == sim.rodas4_jf(mfs_drop, 0.0, 1.0, 0.5, opts).steps
+    let miss_ap = sim.rodas4_ap_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, rising)
+    assert !miss_ap.found && miss_ap.nfev == sim.rodas4_ap(mfs_drop, 0.0, 1.0, 0.5, opts).nfev
+    let back_jf = sim.rodas4_jf_event(mfs_drop, mfs_ground, 1.0, -0.25, 0.0, opts, ev)
+    assert back_jf.found && near(back_jf.t, 0.75, 1.0e-7)
+    let back_ap = sim.rodas4_ap_event(mfs_drop, mfs_ground, 1.0, -0.25, 0.0, opts, ev)
+    assert back_ap.found && near(back_ap.t, 0.75, 1.0e-7)
+
+    let stop_jf = sim.rodas4_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling, mfs_stop)
+    let stop_ap = sim.rodas4_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling, mfs_stop)
+    for r in [stop_jf, stop_ap] {
+        assert r.stopped && r.stop == sim.StopReason.Event && r.events == 1u64
+        assert r.last_event == Option.Some(0u64) && near(r.t, 1.0, 1.0e-7)
+    }
+    let bounces_jf = sim.rodas4_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 4.5, opts, falling, mfs_reset)
+    let bounces_ap = sim.rodas4_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 4.5, opts, falling, mfs_reset)
+    for r in [bounces_jf, bounces_ap] {
+        assert !r.stopped && r.events == 4u64 && near(r.state, 0.5, 1.0e-6)
+    }
+    let cont_jf = sim.rodas4_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling, mfs_continue)
+    assert !cont_jf.stopped && cont_jf.events == 1u64 && near(cont_jf.state, -0.5, 1.0e-6)
+    let plain_miss = sim.rodas4_jf(mfs_drop, 0.0, 1.0, 0.5, opts)
+    let miss_hyb = sim.rodas4_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, rising, mfs_stop)
+    assert !miss_hyb.stopped && miss_hyb.events == 0u64 && miss_hyb.nfev == plain_miss.nfev
+    let zero_hyb = sim.rodas4_ap_hybrid(mfs_drop, mfs_ground, 2.0, 5.0, 2.0, opts, ev, mfs_stop)
+    assert !zero_hyb.stopped && zero_hyb.nfev == 0u64 && zero_hyb.state == 5.0
+}
+
+test "matrix-free Rodas5 segments, events and hybrids match direct contracts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let falling: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let rising: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+
+    let starts_jf: Vec<f64> = []
+    let dense_jf: Vec<sim.Ros23Dense<f64>> = []
+    let seg_jf = sim.rodas5_jf_segments(mfs_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        starts_jf.push(t)
+        dense_jf.push(d)
+    }
+    let plain_jf = sim.rodas5_jf(mfs_forced, 0.0, 1.0, 1.0, opts)
+    assert seg_jf.steps == plain_jf.steps && seg_jf.nfev == plain_jf.nfev && seg_jf.state == plain_jf.state
+    assert starts_jf.len() == seg_jf.steps && starts_jf[0] == 0.0
+    for i in 0..starts_jf.len() {
+        assert near(dense_jf[i].eval(0.5), mfs_exact(starts_jf[i] + 0.5 * dense_jf[i].dt), 1.0e-5)
+        if i > 0u64 {
+            assert near(starts_jf[i], starts_jf[i - 1u64] + dense_jf[i - 1u64].dt, 1.0e-14)
+        }
+    }
+    let starts_ap: Vec<f64> = []
+    let dense_ap: Vec<sim.Ros23Dense<f64>> = []
+    let seg_ap = sim.rodas5_ap_segments(mfs_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        starts_ap.push(t)
+        dense_ap.push(d)
+    }
+    let plain_ap = sim.rodas5_ap(mfs_forced, 0.0, 1.0, 1.0, opts)
+    assert seg_ap.steps == plain_ap.steps && seg_ap.nfev == plain_ap.nfev && seg_ap.state == plain_ap.state
+    assert starts_ap.len() == seg_ap.steps && near(dense_ap[dense_ap.len() - 1u64].eval(1.0), mfs_exact(1.0), 1.0e-5)
+
+    let hit_jf = sim.rodas5_jf_event(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling)
+    let hit_ap = sim.rodas5_ap_event(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling)
+    for h in [hit_jf, hit_ap] {
+        assert h.found && h.stop == sim.StopReason.Event && !h.exhausted
+        assert near(h.t, 1.0, 1.0e-7) && near(h.state, 0.0, 1.0e-7)
+    }
+    let miss_jf = sim.rodas5_jf_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, rising)
+    assert !miss_jf.found && miss_jf.steps == sim.rodas5_jf(mfs_drop, 0.0, 1.0, 0.5, opts).steps
+    let miss_ap = sim.rodas5_ap_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, rising)
+    assert !miss_ap.found && miss_ap.nfev == sim.rodas5_ap(mfs_drop, 0.0, 1.0, 0.5, opts).nfev
+    let back_jf = sim.rodas5_jf_event(mfs_drop, mfs_ground, 1.0, -0.25, 0.0, opts, ev)
+    assert back_jf.found && near(back_jf.t, 0.75, 1.0e-7)
+    let back_ap = sim.rodas5_ap_event(mfs_drop, mfs_ground, 1.0, -0.25, 0.0, opts, ev)
+    assert back_ap.found && near(back_ap.t, 0.75, 1.0e-7)
+
+    let stop_jf = sim.rodas5_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling, mfs_stop)
+    let stop_ap = sim.rodas5_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling, mfs_stop)
+    for r in [stop_jf, stop_ap] {
+        assert r.stopped && r.stop == sim.StopReason.Event && r.events == 1u64
+        assert r.last_event == Option.Some(0u64) && near(r.t, 1.0, 1.0e-7)
+    }
+    let bounces_jf = sim.rodas5_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 4.5, opts, falling, mfs_reset)
+    let bounces_ap = sim.rodas5_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 4.5, opts, falling, mfs_reset)
+    for r in [bounces_jf, bounces_ap] {
+        assert !r.stopped && r.events == 4u64 && near(r.state, 0.5, 1.0e-6)
+    }
+    let cont_ap = sim.rodas5_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 1.5, opts, falling, mfs_continue)
+    assert !cont_ap.stopped && cont_ap.events == 1u64 && near(cont_ap.state, -0.5, 1.0e-6)
+    let miss_hyb = sim.rodas5_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, rising, mfs_stop)
+    assert !miss_hyb.stopped && miss_hyb.events == 0u64
+    assert miss_hyb.nfev == sim.rodas5_jf(mfs_drop, 0.0, 1.0, 0.5, opts).nfev
+    let zero_hyb = sim.rodas5_ap_hybrid(mfs_drop, mfs_ground, 2.0, 5.0, 2.0, opts, ev, mfs_stop)
+    assert !zero_hyb.stopped && zero_hyb.nfev == 0u64 && zero_hyb.state == 5.0
+}
+
+test "matrix-free Rodas4 and Rodas5 surface drivers integrate custom states" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.002, max_steps: 5000u64, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let y0 = MfsState { x: 1.0, y: 2.0 }
+
+    let c4jf: u64 = 0
+    let r4jf = sim.rodas4_jf({ t, s => { c4jf += 1; mfs_field(t, s) } }, 0.0, y0, 0.2, opts)
+    assert r4jf.stop == sim.StopReason.ReachedEnd && r4jf.nfev == c4jf && std.f64.abs(r4jf.state.x) < 1.0e-2
+    let steps4jf: u64 = 0
+    let e4jf = sim.rodas4_jf_each(mfs_field, 0.0, y0, 0.2, opts) { _, _ => steps4jf += 1u64 }
+    assert e4jf.nfev == r4jf.nfev && e4jf.state.x == r4jf.state.x && steps4jf == e4jf.steps + 1u64
+    let t4jf: u64 = 0
+    let s4jf = sim.rodas4_jf_times(mfs_field, 0.0, y0, 0.2, opts, [0.0, 0.05, 0.1, 0.2]) { _, _ => t4jf += 1u64 }?
+    assert s4jf.nfev == r4jf.nfev && s4jf.state.x == r4jf.state.x && t4jf == 4u64
+    let seg4jf: u64 = 0
+    let g4jf = sim.rodas4_jf_segments(mfs_field, 0.0, y0, 0.2, opts) { _, _, _ => seg4jf += 1u64 }
+    assert g4jf.nfev == r4jf.nfev && seg4jf == g4jf.steps
+    let ev4jf = sim.rodas4_jf_event(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev)
+    assert ev4jf.found && near(ev4jf.t, 0.1, 1.0e-5) && ev4jf.nfev > 0u64
+    let hy4jf = sim.rodas4_jf_hybrid(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev, mfs_stop_state)
+    assert hy4jf.stopped && near(hy4jf.t, 0.1, 1.0e-5) && hy4jf.events == 1u64
+
+    let c4ap: u64 = 0
+    let r4ap = sim.rodas4_ap({ t, s => { c4ap += 1; mfs_field(t, s) } }, 0.0, y0, 0.2, opts)
+    assert r4ap.stop == sim.StopReason.ReachedEnd && r4ap.nfev == c4ap && std.f64.abs(r4ap.state.x) < 1.0e-2
+    let steps4ap: u64 = 0
+    let e4ap = sim.rodas4_ap_each(mfs_field, 0.0, y0, 0.2, opts) { _, _ => steps4ap += 1u64 }
+    assert e4ap.nfev == r4ap.nfev && e4ap.state.x == r4ap.state.x && steps4ap == e4ap.steps + 1u64
+    let t4ap: u64 = 0
+    let s4ap = sim.rodas4_ap_times(mfs_field, 0.0, y0, 0.2, opts, [0.0, 0.05, 0.1, 0.2]) { _, _ => t4ap += 1u64 }?
+    assert s4ap.nfev == r4ap.nfev && s4ap.state.x == r4ap.state.x && t4ap == 4u64
+    let seg4ap: u64 = 0
+    let g4ap = sim.rodas4_ap_segments(mfs_field, 0.0, y0, 0.2, opts) { _, _, _ => seg4ap += 1u64 }
+    assert g4ap.nfev == r4ap.nfev && seg4ap == g4ap.steps
+    let ev4ap = sim.rodas4_ap_event(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev)
+    assert ev4ap.found && near(ev4ap.t, 0.1, 1.0e-5) && ev4ap.nfev > 0u64
+    let hy4ap = sim.rodas4_ap_hybrid(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev, mfs_stop_state)
+    assert hy4ap.stopped && near(hy4ap.t, 0.1, 1.0e-5) && hy4ap.events == 1u64
+
+    let c5jf: u64 = 0
+    let r5jf = sim.rodas5_jf({ t, s => { c5jf += 1; mfs_field(t, s) } }, 0.0, y0, 0.2, opts)
+    assert r5jf.stop == sim.StopReason.ReachedEnd && r5jf.nfev == c5jf && std.f64.abs(r5jf.state.x) < 1.0e-2
+    let steps5jf: u64 = 0
+    let e5jf = sim.rodas5_jf_each(mfs_field, 0.0, y0, 0.2, opts) { _, _ => steps5jf += 1u64 }
+    assert e5jf.nfev == r5jf.nfev && e5jf.state.x == r5jf.state.x && steps5jf == e5jf.steps + 1u64
+    let t5jf: u64 = 0
+    let s5jf = sim.rodas5_jf_times(mfs_field, 0.0, y0, 0.2, opts, [0.0, 0.05, 0.1, 0.2]) { _, _ => t5jf += 1u64 }?
+    assert s5jf.nfev == r5jf.nfev && s5jf.state.x == r5jf.state.x && t5jf == 4u64
+    let seg5jf: u64 = 0
+    let g5jf = sim.rodas5_jf_segments(mfs_field, 0.0, y0, 0.2, opts) { _, _, _ => seg5jf += 1u64 }
+    assert g5jf.nfev == r5jf.nfev && seg5jf == g5jf.steps
+    let ev5jf = sim.rodas5_jf_event(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev)
+    assert ev5jf.found && near(ev5jf.t, 0.1, 1.0e-5) && ev5jf.nfev > 0u64
+    let hy5jf = sim.rodas5_jf_hybrid(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev, mfs_stop_state)
+    assert hy5jf.stopped && near(hy5jf.t, 0.1, 1.0e-5) && hy5jf.events == 1u64
+
+    let c5ap: u64 = 0
+    let r5ap = sim.rodas5_ap({ t, s => { c5ap += 1; mfs_field(t, s) } }, 0.0, y0, 0.2, opts)
+    assert r5ap.stop == sim.StopReason.ReachedEnd && r5ap.nfev == c5ap && std.f64.abs(r5ap.state.x) < 1.0e-2
+    let steps5ap: u64 = 0
+    let e5ap = sim.rodas5_ap_each(mfs_field, 0.0, y0, 0.2, opts) { _, _ => steps5ap += 1u64 }
+    assert e5ap.nfev == r5ap.nfev && e5ap.state.x == r5ap.state.x && steps5ap == e5ap.steps + 1u64
+    let t5ap: u64 = 0
+    let s5ap = sim.rodas5_ap_times(mfs_field, 0.0, y0, 0.2, opts, [0.0, 0.05, 0.1, 0.2]) { _, _ => t5ap += 1u64 }?
+    assert s5ap.nfev == r5ap.nfev && s5ap.state.x == r5ap.state.x && t5ap == 4u64
+    let seg5ap: u64 = 0
+    let g5ap = sim.rodas5_ap_segments(mfs_field, 0.0, y0, 0.2, opts) { _, _, _ => seg5ap += 1u64 }
+    assert g5ap.nfev == r5ap.nfev && seg5ap == g5ap.steps
+    let ev5ap = sim.rodas5_ap_event(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev)
+    assert ev5ap.found && near(ev5ap.t, 0.1, 1.0e-5) && ev5ap.nfev > 0u64
+    let hy5ap = sim.rodas5_ap_hybrid(mfs_field, mfs_time_event, 0.0, y0, 0.2, opts, ev, mfs_stop_state)
+    assert hy5ap.stopped && near(hy5ap.t, 0.1, 1.0e-6) && hy5ap.events == 1u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mfs_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.05, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let a = sim.rodas4_jf_each(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let b = try { sim.rodas4_jf_times(mfs_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let c = sim.rodas4_jf_segments(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let d = sim.rodas4_jf_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev).t
+    let e = sim.rodas4_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev, mfs_stop).t
+    let f = sim.rodas4_ap_each(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let g = try { sim.rodas4_ap_times(mfs_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let h = sim.rodas4_ap_segments(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let i = sim.rodas4_ap_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev).t
+    let j = sim.rodas4_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev, mfs_stop).t
+    let k = sim.rodas5_jf_each(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let l = try { sim.rodas5_jf_times(mfs_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let m = sim.rodas5_jf_segments(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let n = sim.rodas5_jf_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev).t
+    let o = sim.rodas5_jf_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev, mfs_stop).t
+    let p = sim.rodas5_ap_each(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let q = try { sim.rodas5_ap_times(mfs_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let r = sim.rodas5_ap_segments(mfs_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let s = sim.rodas5_ap_event(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev).t
+    let t = sim.rodas5_ap_hybrid(mfs_drop, mfs_ground, 0.0, 1.0, 0.5, opts, ev, mfs_stop).t
+    a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q + r + s + t
+}
+
+test "matrix-free Rodas4 and Rodas5 surface drivers allocate nothing" {
+    let v = mfs_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

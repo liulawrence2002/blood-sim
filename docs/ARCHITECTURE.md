@@ -14,9 +14,9 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23/Rodas4/Rodas5 stiff stepper/drivers (direct + matrix-free + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling
-  events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 / ros23_event / ros23_jf_event / ros23_ap_event / rodas5_event
-  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 and stiff ROS23/Rodas4/Rodas5 callbacks
+  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23/Rodas4/Rodas5 stiff stepper/drivers (direct + matrix-free + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling, matrix-free Rodas observability
+  events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 and the ROS23/Rodas4/Rodas5 event drivers
+  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 and stiff ROS23/Rodas4/Rodas5 callbacks (including matrix-free paths)
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
@@ -210,12 +210,13 @@ no dense stages. Rejected attempts never build dense output; zero-span runs emit
 and call nothing. Segments are signed and contiguous and end at `t1`, or at `report.t` on an
 early stop; a no-op callback allocates nothing.
 
-`ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments` and `rodas4_segments` mirror their
-plain stiff drivers and emit `(t, h, Ros23Dense<S>)` per accepted step. Their cubic Hermite
-interpolant uses the endpoint states and derivatives already computed by the step core, so there
-are no extra field evaluations and `nfev` matches `ros23`/`ros23_jf`/`ros23_ap`/`rodas4`
-exactly. Segments are signed, contiguous and end at `t1` (or `report.t` on early stop); rejected
-attempts and zero spans emit no callback, and a no-op callback allocates nothing.
+`ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments`,
+`rodas4_jf_segments`, `rodas4_ap_segments`, `rodas5_segments`, `rodas5_jf_segments` and
+`rodas5_ap_segments` mirror their plain stiff drivers and emit `(t, h, Ros23Dense<S>)` per
+accepted step. Their cubic Hermite interpolant uses the endpoint states and derivatives already
+computed by the step core, so there are no extra field evaluations and `nfev` matches the plain
+driver exactly. Segments are signed, contiguous and end at `t1` (or `report.t` on early stop);
+rejected attempts and zero spans emit no callback, and a no-op callback allocates nothing.
 
 ## N-body helpers (`nbody.blood`)
 
@@ -278,10 +279,14 @@ run the same loops and stop at the first qualifying zero of `event(t, y)` with t
 and failed factors do not call `event`, endpoint roots use the accepted state, interior
 crossings are bisected by `locate_event_ros23` on `Ros23Dense` with no extra field calls
 (`O(dt^4)` event-time accuracy), backward runs use time-based directions, and no-crossing runs
-match `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`. `docs/STIFF.md`
-records method notes, measured tables and limits (ROS23 dense output, requested-time sampling,
-accepted-step observers and terminal events exist; adaptive preconditioners and higher-order
-methods are future work).
+match `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`. Every matrix-free
+Rodas4/Rodas5 path (`rodas4_jf`, `rodas4_ap`, `rodas5_jf`, `rodas5_ap`) exposes the same `_each`,
+`_times`, `_segments`, `_event` and `_hybrid` contracts on its `Ros23Dense` output: parity with
+its plain driver when no event fires, backward runs, custom `InnerProduct`/
+`AdaptivePreconditioner<M>` states, exact `nfev` including Krylov and `prepare` calls, and no
+extra field calls for sampling, root location or segments. `docs/STIFF.md` records method notes,
+measured tables and limits (ROS23/Rodas4/Rodas5 dense output, sampling, observers, events,
+hybrids and segments exist; Radau IIA/BDF and multi-event stiff hybrids are future work).
 
 ## Benchmarks
 

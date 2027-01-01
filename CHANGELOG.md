@@ -3,6 +3,25 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.39.0 - 2027-01-01
+
+### Added
+
+- Matrix-free Rodas4/Rodas5 observability surface: `rodas4_jf_each`, `rodas4_jf_times`,
+  `rodas4_jf_segments`, `rodas4_jf_event`, `rodas4_jf_hybrid`, `rodas4_ap_each`,
+  `rodas4_ap_times`, `rodas4_ap_segments`, `rodas4_ap_event`, `rodas4_ap_hybrid`,
+  `rodas5_jf_each`, `rodas5_jf_times`, `rodas5_jf_segments`, `rodas5_jf_event`,
+  `rodas5_jf_hybrid`, `rodas5_ap_each`, `rodas5_ap_times`, `rodas5_ap_segments`,
+  `rodas5_ap_event` and `rodas5_ap_hybrid` in `src/stiff.blood`, `src/segments.blood`,
+  `src/events.blood` and `src/hybrid.blood`. They reuse the cubic Hermite `Ros23Dense`
+  contracts with exact driver parity, exact `nfev` (including every Krylov and `prepare` call),
+  backward runs, `std.Malformed { at }` requested-time validation, event/root location and
+  hybrid callbacks with no extra field calls.
+- 6 new tests in `src/tests/stiff_mf_surface_tests.blood` (240 total) covering `_each`/`_times`
+  parity and validation for both matrix-free paths and both solver orders, dense segments,
+  terminal events, Continue/Stop/Reset hybrids, custom `InnerProduct`/
+  `AdaptivePreconditioner<M>` states across all 20 drivers, and zero allocation.
+
 ## 0.38.0 - 2027-01-01
 
 ### Added

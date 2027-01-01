@@ -2,9 +2,10 @@
 
 `src/stiff.blood` adds a stiff solver family to `sim`: the modified Rosenbrock triple
 (order 2, L-stable) from Shampine & Reichelt (1997), also known as MATLAB `ode23s` and
-OrdinaryDiffEq `Rosenbrock23`, plus the fourth-order L-stable `rodas4` method from Hairer &
-Wanner. Both share `Options`, `Report`, `StopReason`, exact `nfev`, the automatic Hairer first
-step and the PI/I controller with the explicit drivers.
+OrdinaryDiffEq `Rosenbrock23`, the fourth-order L-stable `rodas4` method from Hairer &
+Wanner, and the fifth-order stiffly accurate `rodas5` method from Di Marzo (1993). All three
+share `Options`, `Report`, `StopReason`, exact `nfev`, the automatic Hairer first step and the
+PI/I controller with the explicit drivers.
 
 ## Public surface
 
@@ -89,8 +90,18 @@ pub fn rodas4_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options)
 pub fn rodas4<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 pub fn rodas4_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas4_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas4_jf_each<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn rodas4_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn rodas4_jf_segments<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn rodas4_jf_event<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+pub fn rodas4_jf_hybrid<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn rodas4_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas4_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas4_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn rodas4_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn rodas4_ap_segments<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn rodas4_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+pub fn rodas4_ap_hybrid<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn rodas5_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas5<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
 pub fn rodas5_each<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
@@ -100,8 +111,18 @@ pub fn rodas5_event<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1
 pub fn rodas5_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn rodas5_jf_step<S: InnerProduct + Space + Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas5_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas5_jf_each<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn rodas5_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn rodas5_jf_segments<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn rodas5_jf_event<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+pub fn rodas5_jf_hybrid<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn rodas5_ap_step<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
 pub fn rodas5_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn rodas5_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn rodas5_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn rodas5_ap_segments<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn rodas5_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+pub fn rodas5_ap_hybrid<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
@@ -168,6 +189,13 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   `locate_event_ros23` on `Ros23Dense` (cubic Hermite bisection, `O(dt^4)` event accuracy, no
   extra field calls). Backward runs use time-based directions; without a crossing the report
   matches `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`.
+- **Matrix-free Rodas observability**: every one of the four matrix-free Rodas paths
+  (`rodas4_jf`, `rodas4_ap`, `rodas5_jf`, `rodas5_ap`) ships `_each`, `_times`, `_segments`,
+  `_event` and `_hybrid` drivers on the same `Ros23Dense` cubic Hermite interpolant. They mirror
+  their plain driver's loop, controllers, stop reasons, `steps`, `rejected`, `state` and exact
+  `nfev` (counting every Krylov and `prepare` field call) when no event fires, support backward
+  runs and custom `InnerProduct`/`AdaptivePreconditioner<M>` states, validate requested times
+  with `std.Malformed { at }`, and locate interior roots with no extra field evaluations.
 
 - **Fourth-order L-stable Rodas4** (`rodas4`, `rodas4_step`): six-stage Rosenbrock using the
   Hairer & Wanner / OrdinaryDiffEq.jl `Rodas4Tableau` with `RODAS4_GAMMA = 0.25`. One
@@ -176,8 +204,8 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   `y_next = y + sum b_i k_i`. The embedded third-order error estimate is `k6` (step exponent
   `-1/4`), dense output is cubic Hermite `Ros23Dense` from endpoint states and derivatives,
   and `f_end = f(t + dt, y_next)` is FSAL-reused. On Prothero-Robinson `lambda = -1e5` at
-  `rtol = 1e-6`, `rodas4` needs 11 steps against 541 for ROS23. Only the direct `Implicit<M>`
-  path is shipped; matrix-free Rodas4 is future work.
+  `rtol = 1e-6`, `rodas4` needs 11 steps against 541 for ROS23. Matrix-free `rodas4_jf` and
+  adaptive-preconditioned `rodas4_ap` share the same coefficients and observability surface.
 
 - **Fifth-order L-stable Rodas5** (`rodas5`, `rodas5_step`): eight-stage stiffly accurate
   Rosenbrock from Di Marzo (1993) with `RODAS5_GAMMA = 0.19` and one `Implicit<M>` factor per
@@ -185,10 +213,11 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   `-1/5`), dense output is cubic Hermite `Ros23Dense`, and `f_end = f(t + dt, y_next)` is
   FSAL-reused. A successful attempt costs `1` time derivative + `n` Jacobian columns + `8` field
   evaluations (`f2`..`f8` and `f_end`), so `f64` costs `10`, `DVec2`/`Vec2` `11` and
-  `DVec3`/`Vec3` `12` calls per attempt. Only the direct `Implicit<M>` path is shipped;
-  `rodas5_each`, `rodas5_times`, `rodas5_segments`, `rodas5_event` and `rodas5_hybrid` complete its
-  observability and event surface, and `rodas5_jf`/`rodas5_ap` bring the same eight-stage method to
-  custom `InnerProduct` states with BiCGSTAB or a per-step adaptive preconditioner factor.
+  `DVec3`/`Vec3` `12` calls per attempt. `rodas5_each`, `rodas5_times`, `rodas5_segments`,
+  `rodas5_event` and `rodas5_hybrid` complete the direct observability and event surface, while
+  `rodas5_jf`/`rodas5_ap` bring the same eight-stage method and full `_each`/`_times`/`_segments`/
+  `_event`/`_hybrid` surface to custom `InnerProduct` states with BiCGSTAB or a per-step adaptive
+  preconditioner factor.
 
 ## Diagnostics and stop reasons
 
@@ -250,9 +279,12 @@ every BiCGSTAB half-iteration.
 - Direct-path Jacobians are forward differences unless you implement `Implicit<M>`; matrix-free
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
-- Requested-time sampling, accepted-step observers and terminal event drivers are available
-  on all three ROS23 paths (`ros23_*`, `ros23_jf_*` and `ros23_ap_*`).
-- Higher-order stiff methods beyond `rodas5` (Radau IIA, BDF) are out of scope for now.
+- Requested-time sampling, accepted-step observers, segments, terminal event drivers and
+  hybrids are available on all three ROS23 paths (`ros23_*`, `ros23_jf_*`, `ros23_ap_*`) and on
+  the matrix-free Rodas4/Rodas5 paths (`rodas4_jf_*`, `rodas4_ap_*`, `rodas5_jf_*`,
+  `rodas5_ap_*`).
+- Higher-order stiff methods beyond `rodas5` (Radau IIA, BDF) and multi-event stiff hybrids are
+  out of scope for now.
 
 ## References
 

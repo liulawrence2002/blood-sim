@@ -798,3 +798,363 @@ pub fn rodas5_event<S: Implicit<M> + Space + Copy, M: Copy>(
     }
 }
 
+
+/// Integrate from `t0` to `t1` (forward or backward) with matrix-free fourth-order Rodas4, stopping
+/// at the first qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract as `ros23_event`: `g(t0, y0) == 0` is suppressed, rejected
+/// attempts and failed factors do not test `event`, `Direction` is with respect to
+/// increasing time (backward runs report the first qualifying crossing encountered while
+/// moving from `t0` to `t1` with the same `Rising`/`Falling` labels), endpoint roots use
+/// the accepted state and interior crossings are located by `locate_event_ros23` on
+/// `Ros23Dense` with no extra field calls (`O(dt^4)` event-time accuracy). Without a
+/// crossing it matches `rodas4_jf` in `steps`, `rejected`, `nfev`, `stop` and
+/// `state`; with a hit it stops at the dense event state with `stop = Event`,
+/// `found = true` and `exhausted = false`. Requires the same preconditions as
+/// `rodas4` plus finite positive `event_options.tol` and positive `max_iter`
+/// (violations trap `requires_violation`).
+pub fn rodas4_jf_event<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = rodas4_jf_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS4_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let hit = locate_event_ros23(attempt.dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+            }
+            if last {
+                break EventReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with adaptive-preconditioned matrix-free fourth-order Rodas4, stopping
+/// at the first qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract as `ros23_event`: `g(t0, y0) == 0` is suppressed, rejected
+/// attempts and failed factors do not test `event`, `Direction` is with respect to
+/// increasing time (backward runs report the first qualifying crossing encountered while
+/// moving from `t0` to `t1` with the same `Rising`/`Falling` labels), endpoint roots use
+/// the accepted state and interior crossings are located by `locate_event_ros23` on
+/// `Ros23Dense` with no extra field calls (`O(dt^4)` event-time accuracy). Without a
+/// crossing it matches `rodas4_ap` in `steps`, `rejected`, `nfev`, `stop` and
+/// `state`; with a hit it stops at the dense event state with `stop = Event`,
+/// `found = true` and `exhausted = false`. Requires the same preconditions as
+/// `rodas4` plus finite positive `event_options.tol` and positive `max_iter`
+/// (violations trap `requires_violation`).
+pub fn rodas4_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = rodas4_ap_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS4_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let hit = locate_event_ros23(attempt.dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+            }
+            if last {
+                break EventReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with matrix-free fifth-order Rodas5, stopping
+/// at the first qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract as `ros23_event`: `g(t0, y0) == 0` is suppressed, rejected
+/// attempts and failed factors do not test `event`, `Direction` is with respect to
+/// increasing time (backward runs report the first qualifying crossing encountered while
+/// moving from `t0` to `t1` with the same `Rising`/`Falling` labels), endpoint roots use
+/// the accepted state and interior crossings are located by `locate_event_ros23` on
+/// `Ros23Dense` with no extra field calls (`O(dt^4)` event-time accuracy). Without a
+/// crossing it matches `rodas5_jf` in `steps`, `rejected`, `nfev`, `stop` and
+/// `state`; with a hit it stops at the dense event state with `stop = Event`,
+/// `found = true` and `exhausted = false`. Requires the same preconditions as
+/// `rodas5` plus finite positive `event_options.tol` and positive `max_iter`
+/// (violations trap `requires_violation`).
+pub fn rodas5_jf_event<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = rodas5_jf_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS5_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let hit = locate_event_ros23(attempt.dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+            }
+            if last {
+                break EventReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, 0.0, used)
+    }
+}
+
+/// Integrate from `t0` to `t1` (forward or backward) with adaptive-preconditioned matrix-free fifth-order Rodas5, stopping
+/// at the first qualifying zero crossing of `event(t, y)`.
+///
+/// Same event contract as `ros23_event`: `g(t0, y0) == 0` is suppressed, rejected
+/// attempts and failed factors do not test `event`, `Direction` is with respect to
+/// increasing time (backward runs report the first qualifying crossing encountered while
+/// moving from `t0` to `t1` with the same `Rising`/`Falling` labels), endpoint roots use
+/// the accepted state and interior crossings are located by `locate_event_ros23` on
+/// `Ros23Dense` with no extra field calls (`O(dt^4)` event-time accuracy). Without a
+/// crossing it matches `rodas5_ap` in `steps`, `rejected`, `nfev`, `stop` and
+/// `state`; with a hit it stops at the dense event state with `stop = Event`,
+/// `found = true` and `exhausted = false`. Requires the same preconditions as
+/// `rodas5` plus finite positive `event_options.tol` and positive `max_iter`
+/// (violations trap `requires_violation`).
+pub fn rodas5_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    event: (f64, S) -> f64,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    event_options: EventOptions,
+) -> EventReport<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64 && finite(event_options.tol) && event_options.tol > 0.0 && event_options.max_iter > 0u32
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        let g = event(t1, y0)
+        return EventReport { state: y0, t: t1, g, steps: 0, rejected: 0, dt_next: 0.0, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let forward = span > 0.0
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let g0 = event(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f0: S = f_init,
+        g_prev: f64 = g0,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break EventReport { state: y.clone(), t: t1, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected, dt_next: dt, found: false, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (yn, err, f2, ok, calls) = rodas5_ap_core(f, t, y, f0, h)
+        let used = nfev + calls
+        let attempt = if ok {
+            ros23_finish_with(y, yn, f0, f2, err, h, options, err_prev, RODAS5_ERROR_EXPONENT)
+        } else {
+            ros23_failed(h)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break EventReport { state: y.clone(), t, g: g_prev, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, found: false, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            let g_end = event(t_end, attempt.state)
+            if crossed_step(g_prev, g_end, event_options.direction, forward) {
+                let hit = locate_event_ros23(attempt.dense, event, t, h, event_options)
+                if hit is .Some(point) {
+                    break EventReport { state: point.state, t: point.t, g: point.g, steps: steps + 1, rejected, dt_next: next_dt, found: true, exhausted: false, stop: StopReason.Event, nfev: used }
+                }
+            }
+            if last {
+                break EventReport { state: attempt.state.clone(), t: t1, g: g_end, steps: steps + 1, rejected, dt_next: next_dt, found: false, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f2, g_end, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f0, g_prev, 0.0, used)
+    }
+}
