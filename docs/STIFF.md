@@ -82,8 +82,14 @@ pub fn ros23_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy,
 pub fn ros23_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
 pub fn ros23_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
 pub fn ros23_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_hybrid2<S: Implicit<M> + Space + Copy, M: Copy>(f, event_a, direction_a, event_b, direction_b, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_hybrid3<S: Implicit<M> + Space + Copy, M: Copy>(f, event_a, direction_a, event_b, direction_b, event_c, direction_c, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn ros23_jf_hybrid<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_jf_hybrid2<S: InnerProduct + Space + Copy>(f, event_a, direction_a, event_b, direction_b, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_jf_hybrid3<S: InnerProduct + Space + Copy>(f, event_a, direction_a, event_b, direction_b, event_c, direction_c, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn ros23_ap_hybrid<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_ap_hybrid2<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event_a, direction_a, event_b, direction_b, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
+pub fn ros23_ap_hybrid3<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event_a, direction_a, event_b, direction_b, event_c, direction_c, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn rodas4_hybrid<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 
 pub fn rodas4_step<S: Implicit<M> + Space + Copy, M: Copy>(f, t, y, dt, options) -> Ros23Step<S>
@@ -189,6 +195,14 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   `locate_event_ros23` on `Ros23Dense` (cubic Hermite bisection, `O(dt^4)` event accuracy, no
   extra field calls). Backward runs use time-based directions; without a crossing the report
   matches `ros23`/`ros23_jf` in `steps`, `rejected`, `nfev`, `stop` and `state`.
+- **Multi-event ROS23 hybrids**: `ros23_hybrid2`/`ros23_hybrid3`, `ros23_jf_hybrid2`/
+  `ros23_jf_hybrid3` and `ros23_ap_hybrid2`/`ros23_ap_hybrid3` add two/three named event
+  functions per accepted step on cubic Hermite `Ros23Dense` output, with independent
+  `Direction` and root-at-start probe state per event, earliest-hit selection in integration
+  order with lower-index ties, `(index, EventHit)` callbacks and `last_event` tracking. They
+  keep exact `nfev` (interior crossings add no field calls; each `Reset` adds one derivative
+  evaluation), support backward runs and `Continue`/`Stop`/`Reset`, and match the plain driver
+  in `steps`, `rejected`, `state`, `stop` and `nfev` when no event fires.
 - **Matrix-free Rodas observability**: every one of the four matrix-free Rodas paths
   (`rodas4_jf`, `rodas4_ap`, `rodas5_jf`, `rodas5_ap`) ships `_each`, `_times`, `_segments`,
   `_event` and `_hybrid` drivers on the same `Ros23Dense` cubic Hermite interpolant. They mirror
@@ -280,11 +294,12 @@ every BiCGSTAB half-iteration.
   states can override `InnerProduct.jvp` with an analytic product or call the public
   `finite_difference_jvp` helper.
 - Requested-time sampling, accepted-step observers, segments, terminal event drivers and
-  hybrids are available on all three ROS23 paths (`ros23_*`, `ros23_jf_*`, `ros23_ap_*`) and on
-  the matrix-free Rodas4/Rodas5 paths (`rodas4_jf_*`, `rodas4_ap_*`, `rodas5_jf_*`,
+  single/multi-event hybrids are available on all three ROS23 paths (`ros23_*`, `ros23_jf_*`,
+  `ros23_ap_*`); sampling, observers, segments, terminal events and single-event hybrids are
+  available on the matrix-free Rodas4/Rodas5 paths (`rodas4_jf_*`, `rodas4_ap_*`, `rodas5_jf_*`,
   `rodas5_ap_*`).
-- Higher-order stiff methods beyond `rodas5` (Radau IIA, BDF) and multi-event stiff hybrids are
-  out of scope for now.
+- Higher-order stiff methods beyond `rodas5` (Radau IIA, BDF) and multi-event Rodas4/Rodas5
+  hybrids are out of scope for now.
 
 ## References
 

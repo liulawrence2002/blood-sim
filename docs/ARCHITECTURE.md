@@ -16,7 +16,7 @@ src/                   library modules, all in namespace sim
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23/Rodas4/Rodas5 stiff stepper/drivers (direct + matrix-free + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling, matrix-free Rodas observability
   events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 and the ROS23/Rodas4/Rodas5 event drivers
-  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3 and stiff ROS23/Rodas4/Rodas5 callbacks (including matrix-free paths)
+  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3, stiff ROS23/Rodas4/Rodas5 callbacks (including matrix-free paths) and ROS23 multi-event hybrids
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
@@ -66,7 +66,7 @@ modules. Changing a signature means updating every caller.
 | `crossed(g0, g1, direction)` | Event sign-change test for `Any`, `Rising`, `Falling` in time order. |
 | `crossed_step(g_start, g_end, direction, forward)` | Integration-step crossing test: start excluded, end included, direction interpreted in increasing time. |
 | `locate_event(dense, event, t, dt, event_options)` | Bisection on `theta` over one dense step (forward or backward); terminal event helper. |
-| `EventOptions.probe` | Configurable root-at-start probe fraction in `(0, 1)` (default `1e-4`) used by `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3` and `rk853_hybrid`. |
+| `EventOptions.probe` | Configurable root-at-start probe fraction in `(0, 1)` (default `1e-4`) used by the single- and multi-event hybrid drivers (including `ros23_*_hybrid2`/`3`). |
 
 `dop853.blood` has its own core (`dop853_core`, `dop853_dense`) but reuses `finite`, `first_step`,
 `cap_step`, `Options`, `Report`, `StopReason` and `Space.scaled_error`. `stiff.blood` reuses the
@@ -161,11 +161,16 @@ controller.
   probe's three extra evaluations relative to `rk853_event` on the same path.
 
 - **Stiff hybrid** (`hybrid.blood`): `ros23_hybrid`, `ros23_jf_hybrid`, `ros23_ap_hybrid` and
-  `rodas4_hybrid` reuse `ros23_hybrid_candidate` on `Ros23Dense` (cubic Hermite bisection and
-  `EventOptions.probe` root-at-start probing) with the same `EventAction`/`HybridReport` and
-  backward/`Reset` contracts as the explicit drivers. Interior crossings cost no extra field
-  calls; `Reset` re-evaluates `f` once at the reset state (+1 in `nfev`) and caps the signed
-  step by the remaining interval; no-crossing runs match their plain stiff drivers exactly.
+  `rodas4_hybrid` (plus the Rodas4/Rodas5 matrix-free and direct variants) reuse
+  `ros23_hybrid_candidate` on `Ros23Dense` (cubic Hermite bisection and `EventOptions.probe`
+  root-at-start probing) with the same `EventAction`/`HybridReport` and backward/`Reset`
+  contracts as the explicit drivers. `ros23_hybrid2`/`ros23_hybrid3`, `ros23_jf_hybrid2`/
+  `ros23_jf_hybrid3` and `ros23_ap_hybrid2`/`ros23_ap_hybrid3` add bounded two/three-event
+  dispatch using `hybrid_pick2`/`hybrid_pick3` with independent per-event directions and
+  probes, earliest-hit selection and lower-index ties, keeping `last_event` and exact `nfev`.
+  Interior crossings cost no extra field calls; `Reset` re-evaluates `f` once at the reset state
+  (+1 in `nfev`) and caps the signed step by the remaining interval; no-crossing runs match
+  their plain stiff drivers exactly.
 
 ## Requested-time sampling (`rk45_times`)
 

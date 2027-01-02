@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.40.0 - 2027-01-01
+
+### Added
+
+- Multi-event stiff hybrids for all three ROS23 paths: `ros23_hybrid2`/`ros23_hybrid3`,
+  `ros23_jf_hybrid2`/`ros23_jf_hybrid3` and `ros23_ap_hybrid2`/`ros23_ap_hybrid3` in
+  `src/hybrid.blood`. They evaluate two or three named event functions per accepted step on
+  cubic Hermite `Ros23Dense` output with independent per-event `Direction` and root-at-start
+  probe state, earliest-hit selection in integration order with lower-index ties, `(index,
+  EventHit)` callbacks and `last_event` tracking, Continue/Stop/Reset support, backward runs,
+  exact `nfev` (no extra field calls for interior crossings, `+1` per Reset) and parity with
+  the plain drivers when no event fires.
+- 4 new tests in `src/tests/stiff_multi_hybrid_tests.blood` (244 total) covering two/three-event
+  selection and direction filtering, ties, backward runs, Reset and no-crossing `nfev` parity
+  across direct/matrix-free/adaptive-preconditioned paths, zero spans and zero allocation.
+
 ## 0.39.0 - 2027-01-01
 
 ### Added

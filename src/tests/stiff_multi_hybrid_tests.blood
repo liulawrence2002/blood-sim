@@ -1,0 +1,183 @@
+﻿/// Hermetic tests for multi-event stiff hybrid drivers on cubic Hermite dense output.
+namespace sim.tests
+
+priv fn smh_drop(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn smh_ground(t: f64, y: f64) -> f64 { y }
+
+priv fn smh_time05(t: f64, y: f64) -> f64 { t - 0.5 }
+
+priv fn smh_time10(t: f64, y: f64) -> f64 { t - 1.0 }
+
+priv fn smh_time15(t: f64, y: f64) -> f64 { t - 1.5 }
+
+priv fn smh_never(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn smh_cont2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Continue }
+
+priv fn smh_stop2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Stop }
+
+priv fn smh_reset2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Reset(1.0) }
+
+priv fn smh_reset1(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Reset(1.0) }
+
+test "stiff multi-event hybrid2 selects earliest crossing and per-event directions" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let fall: sim.Direction = sim.Direction.Falling
+    let rise: sim.Direction = sim.Direction.Rising
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let direct_order: Vec<u64> = []
+    let jf_order: Vec<u64> = []
+    let ap_order: Vec<u64> = []
+    let d = sim.ros23_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        direct_order.push(i)
+        sim.EventAction.Continue
+    }
+    let j = sim.ros23_jf_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        jf_order.push(i)
+        sim.EventAction.Continue
+    }
+    let a = sim.ros23_ap_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        ap_order.push(i)
+        sim.EventAction.Continue
+    }
+    for r in [d, j, a] {
+        assert !r.stopped && !r.exhausted && r.stop == sim.StopReason.ReachedEnd
+        assert r.events == 2u64 && r.last_event == Option.Some(0u64)
+        assert r.t == 2.0 && near(r.state, -1.0, 1.0e-8)
+        assert near(r.g, -1.0, 1.0e-8)
+    }
+    assert direct_order.len() == 2u64 && direct_order[0] == 1u64 && direct_order[1] == 0u64
+    assert jf_order.len() == 2u64 && jf_order[0] == 1u64 && jf_order[1] == 0u64
+    assert ap_order.len() == 2u64 && ap_order[0] == 1u64 && ap_order[1] == 0u64
+
+    // Direction filter: event b is Falling, so t - 0.5 never fires; only event a fires.
+    let filt_d = sim.ros23_hybrid2(smh_drop, smh_ground, fall, smh_time05, fall, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    let filt_j = sim.ros23_jf_hybrid2(smh_drop, smh_ground, fall, smh_time05, fall, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    let filt_a = sim.ros23_ap_hybrid2(smh_drop, smh_ground, fall, smh_time05, fall, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    for r in [filt_d, filt_j, filt_a] {
+        assert r.events == 1u64 && r.last_event == Option.Some(0u64)
+        assert r.t == 2.0 && near(r.state, -1.0, 1.0e-8)
+    }
+
+    // Stop on the second event.
+    let stop_d = sim.ros23_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 0.0, 1.0, 2.0, opts, ev, smh_stop2)
+    let stop_j = sim.ros23_jf_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 0.0, 1.0, 2.0, opts, ev, smh_stop2)
+    let stop_a = sim.ros23_ap_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 0.0, 1.0, 2.0, opts, ev, smh_stop2)
+    for r in [stop_d, stop_j, stop_a] {
+        assert r.stopped && r.stop == sim.StopReason.Event && r.events == 1u64
+        assert r.last_event == Option.Some(1u64)
+        assert near(r.t, 0.5, 1.0e-7) && near(r.state, 0.5, 1.0e-7)
+        assert near(r.g, 0.0, 1.0e-7)
+    }
+}
+
+test "stiff multi-event hybrid3 reports three events, ties and backward runs" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let any: sim.Direction = sim.Direction.Any
+    let fall: sim.Direction = sim.Direction.Falling
+    let rise: sim.Direction = sim.Direction.Rising
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let order3: Vec<u64> = []
+    let r3 = sim.ros23_hybrid3(smh_drop, smh_time05, rise, smh_ground, fall, smh_time15, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        order3.push(i)
+        sim.EventAction.Continue
+    }
+    assert !r3.stopped && r3.events == 3u64 && r3.last_event == Option.Some(2u64)
+    assert r3.t == 2.0 && near(r3.state, -1.0, 1.0e-8)
+    assert order3.len() == 3u64 && order3[0] == 0u64 && order3[1] == 1u64 && order3[2] == 2u64
+
+    let order3_jf: Vec<u64> = []
+    let r3j = sim.ros23_jf_hybrid3(smh_drop, smh_time05, rise, smh_ground, fall, smh_time15, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        order3_jf.push(i)
+        sim.EventAction.Continue
+    }
+    let r3a = sim.ros23_ap_hybrid3(smh_drop, smh_time05, rise, smh_ground, fall, smh_time15, rise, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    assert r3j.events == 3u64 && r3j.last_event == Option.Some(2u64)
+    assert order3_jf.len() == 3u64 && order3_jf[0] == 0u64 && order3_jf[2] == 2u64
+    assert r3a.events == 3u64 && r3a.last_event == Option.Some(2u64) && near(r3a.state, r3.state, 1.0e-9)
+
+    // Equal-time ties keep the lower event index.
+    let tie2 = sim.ros23_hybrid2(smh_drop, smh_ground, fall, smh_ground, fall, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    assert tie2.events == 1u64 && tie2.last_event == Option.Some(0u64) && near(tie2.t, 2.0, 1.0e-8)
+    let tie3 = sim.ros23_hybrid3(smh_drop, smh_ground, fall, smh_ground, fall, smh_ground, fall, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    assert tie3.events == 1u64 && tie3.last_event == Option.Some(0u64)
+    let tie3j = sim.ros23_jf_hybrid3(smh_drop, smh_ground, fall, smh_ground, fall, smh_ground, fall, 0.0, 1.0, 2.0, opts, ev, smh_cont2)
+    assert tie3j.events == 1u64 && tie3j.last_event == Option.Some(0u64)
+
+    // Backward run from t = 2: ground crossing at t = 1 (index 0) then t - 0.5 at t = 0.5 (index 1).
+    let back_order: Vec<u64> = []
+    let back = sim.ros23_ap_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 2.0, -1.0, 0.0, opts, ev) { i, _ =>
+        back_order.push(i)
+        sim.EventAction.Continue
+    }
+    assert !back.stopped && back.events == 2u64 && back.last_event == Option.Some(1u64)
+    assert back.t == 0.0 && near(back.state, 1.0, 1.0e-8)
+    assert back_order.len() == 2u64 && back_order[0] == 0u64 && back_order[1] == 1u64
+
+    let back_stop = sim.ros23_jf_hybrid2(smh_drop, smh_ground, fall, smh_time05, rise, 2.0, -1.0, 0.0, opts, ev, smh_stop2)
+    assert back_stop.stopped && back_stop.events == 1u64 && back_stop.last_event == Option.Some(0u64)
+    assert near(back_stop.t, 1.0, 1.0e-7) && near(back_stop.state, 0.0, 1.0e-7)
+
+    let zero = sim.ros23_hybrid3(smh_drop, smh_time05, any, smh_ground, any, smh_time15, any, 2.0, 5.0, 2.0, opts, ev, smh_stop2)
+    assert !zero.stopped && zero.events == 0u64 && zero.nfev == 0u64 && zero.state == 5.0
+}
+
+test "stiff multi-event hybrids handle Reset and no-crossing parity with exact nfev" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let fall: sim.Direction = sim.Direction.Falling
+    let any: sim.Direction = sim.Direction.Any
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let single = sim.ros23_hybrid(smh_drop, smh_ground, 0.0, 1.0, 4.5, opts, ev, smh_reset1)
+    let multi = sim.ros23_hybrid2(smh_drop, smh_ground, fall, smh_never, any, 0.0, 1.0, 4.5, opts, ev, smh_reset2)
+    assert multi.events == 4u64 && multi.last_event == Option.Some(0u64) && !multi.stopped
+    assert near(multi.state, 0.5, 1.0e-6) && multi.t == 4.5
+    assert multi.steps == single.steps && multi.rejected == single.rejected && multi.nfev == single.nfev
+
+    let single_j = sim.ros23_jf_hybrid(smh_drop, smh_ground, 0.0, 1.0, 4.5, opts, ev, smh_reset1)
+    let multi_j = sim.ros23_jf_hybrid2(smh_drop, smh_ground, fall, smh_never, any, 0.0, 1.0, 4.5, opts, ev, smh_reset2)
+    let single_a = sim.ros23_ap_hybrid(smh_drop, smh_ground, 0.0, 1.0, 4.5, opts, ev, smh_reset1)
+    let multi_a = sim.ros23_ap_hybrid2(smh_drop, smh_ground, fall, smh_never, any, 0.0, 1.0, 4.5, opts, ev, smh_reset2)
+    assert multi_j.nfev == single_j.nfev && multi_j.steps == single_j.steps && near(multi_j.state, 0.5, 1.0e-6)
+    assert multi_a.nfev == single_a.nfev && multi_a.steps == single_a.steps && near(multi_a.state, 0.5, 1.0e-6)
+
+    // No crossing: parity with the plain driver for both two- and three-event drivers.
+    let plain = sim.ros23(smh_drop, 0.0, 1.0, 0.5, opts)
+    let none2 = sim.ros23_hybrid2(smh_drop, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_stop2)
+    let none3 = sim.ros23_hybrid3(smh_drop, smh_never, any, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_stop2)
+    assert !none2.stopped && none2.events == 0u64 && none2.steps == plain.steps && none2.nfev == plain.nfev
+    assert none3.steps == plain.steps && none3.nfev == plain.nfev && none3.state == plain.state
+    let plain_j = sim.ros23_jf(smh_drop, 0.0, 1.0, 0.5, opts)
+    let none2_j = sim.ros23_jf_hybrid2(smh_drop, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_stop2)
+    assert none2_j.steps == plain_j.steps && none2_j.nfev == plain_j.nfev && none2_j.state == plain_j.state
+    let plain_a = sim.ros23_ap(smh_drop, 0.0, 1.0, 0.5, opts)
+    let none3_a = sim.ros23_ap_hybrid3(smh_drop, smh_never, any, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_stop2)
+    assert none3_a.steps == plain_a.steps && none3_a.nfev == plain_a.nfev && none3_a.state == plain_a.state
+
+    let zero = sim.ros23_hybrid2(smh_drop, smh_never, any, smh_never, any, 2.0, 5.0, 2.0, opts, ev, smh_stop2)
+    assert zero.events == 0u64 && zero.nfev == 0u64 && zero.last_event == Option.None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn smh_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.05, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let fall = sim.Direction.Falling
+    let any = sim.Direction.Any
+    let a = sim.ros23_hybrid2(smh_drop, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_cont2).state
+    let b = sim.ros23_jf_hybrid2(smh_drop, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_cont2).state
+    let c = sim.ros23_ap_hybrid2(smh_drop, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_cont2).state
+    let d = sim.ros23_hybrid3(smh_drop, smh_never, any, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_cont2).state
+    let e = sim.ros23_jf_hybrid3(smh_drop, smh_never, any, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_cont2).state
+    let f = sim.ros23_ap_hybrid3(smh_drop, smh_never, any, smh_never, any, smh_never, any, 0.0, 1.0, 0.5, opts, ev, smh_cont2).state
+    let g = sim.ros23_hybrid2(smh_drop, smh_ground, fall, smh_time05, sim.Direction.Rising, 0.0, 1.0, 1.5, opts, ev, smh_stop2).t
+    a + b + c + d + e + f + g
+}
+
+test "stiff multi-event hybrids allocate nothing" {
+    let v = smh_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}
