@@ -3,6 +3,22 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.43.0 - 2027-01-01
+
+### Added
+
+- Matrix-free and adaptive-preconditioned BDF2 paths in `src/stiff.blood`, `src/segments.blood`
+  and `src/events.blood`: `bdf2_jf`/`bdf2_ap` with matching `_each`, `_times`, `_segments` and
+  `_event` drivers. They reuse the adaptive variable-step BDF2 algorithm, backward-Euler
+  startup, Richardson local error control and cubic Hermite `Ros23Dense` output with BiCGSTAB
+  solves of `(I - beta J) delta = residual` using `InnerProduct.jvp`; `bdf2_ap` prepares one
+  `AdaptivePreconditioner<M>` factor per solve and reuses it across that solve's Newton
+  iterations. Exact `nfev` counts every Krylov and `prepare` evaluation.
+- 6 new tests in `src/tests/bdf2_mf_tests.blood` (260 total) covering stiff scalar accuracy and
+  parity, L-stability, backward/zero-span/exhaustion behavior, observers, requested-time
+  validation, contiguous Hermite segments, terminal events, custom
+  `InnerProduct`/`AdaptivePreconditioner` states with exact call counts, and zero allocation.
+
 ## 0.42.0 - 2027-01-01
 
 ### Added

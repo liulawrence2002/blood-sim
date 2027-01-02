@@ -148,6 +148,18 @@ pub fn bdf2_times<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options
 pub fn bdf2_segments<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
 pub fn bdf2_event<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
 
+pub fn bdf2_jf<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn bdf2_jf_each<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn bdf2_jf_times<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn bdf2_jf_segments<S: InnerProduct + Space + Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn bdf2_jf_event<S: InnerProduct + Space + Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+
+pub fn bdf2_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn bdf2_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn bdf2_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn bdf2_ap_segments<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn bdf2_ap_event<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
 
@@ -266,7 +278,12 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   steps provide cubic Hermite `Ros23Dense` output for observers, requested-time sampling,
   segments and terminal events with no extra field calls; `nfev` counts every full/half-solve
   evaluation including Jacobian columns, and all paths support forward/backward runs, zero
-  spans, exhaustion and exact call counts.
+  spans, exhaustion and exact call counts. Matrix-free `bdf2_jf` and adaptive-preconditioned
+  `bdf2_ap` apply the same algorithm to `S: InnerProduct` states using BiCGSTAB solves of
+  `(I - beta J) delta = residual` with `InnerProduct.jvp`; `bdf2_ap` prepares one
+  `AdaptivePreconditioner<M>` factor per solve and reuses it across that solve's Newton
+  iterations, and both ship matching `_each`, `_times`, `_segments` and `_event` drivers with
+  exact `nfev` (counting every Krylov and `prepare` evaluation).
 
 ## Diagnostics and stop reasons
 
@@ -331,8 +348,8 @@ every BiCGSTAB half-iteration.
 - Requested-time sampling, accepted-step observers, segments, terminal event drivers and
   single/multi-event hybrids are available on all ROS23, Rodas4 and Rodas5 paths (direct,
   matrix-free and adaptive-preconditioned).
-- `bdf2` is direct-factor only (`S: Implicit<M>`); matrix-free BDF and higher-order BDF/Radau
-  IIA methods are out of scope for now.
+- BDF2 is available on direct, matrix-free and adaptive-preconditioned paths; higher-order BDF
+  and Radau IIA methods are out of scope for now.
 
 ## References
 

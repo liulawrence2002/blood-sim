@@ -1,0 +1,249 @@
+﻿/// Hermetic tests for matrix-free and adaptive-preconditioned BDF2 paths.
+namespace sim.tests
+
+priv fn bmf_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn bmf_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+priv fn bmf_line(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn bmf_ground(t: f64, y: f64) -> f64 { y }
+
+@derive(Copy)
+priv struct BdfMfState {
+    x: f64,
+    y: f64,
+}
+
+impl sim.Space for BdfMfState {
+    fn zero() -> BdfMfState { BdfMfState { x: 0.0, y: 0.0 } }
+    fn add(a: BdfMfState, b: BdfMfState) -> BdfMfState { BdfMfState { x: a.x + b.x, y: a.y + b.y } }
+    fn sub(a: BdfMfState, b: BdfMfState) -> BdfMfState { BdfMfState { x: a.x - b.x, y: a.y - b.y } }
+    fn scale(a: BdfMfState, s: f64) -> BdfMfState { BdfMfState { x: a.x * s, y: a.y * s } }
+    fn norm(a: BdfMfState) -> f64 { std.f64.sqrt(a.x * a.x + a.y * a.y) }
+    fn scaled_error(err: BdfMfState, y: BdfMfState, y_next: BdfMfState, rtol: f64, atol: f64) -> f64 {
+        let sx = atol + rtol * std.f64.max(std.f64.abs(y.x), std.f64.abs(y_next.x))
+        let sy = atol + rtol * std.f64.max(std.f64.abs(y.y), std.f64.abs(y_next.y))
+        std.f64.max(std.f64.abs(err.x) / sx, std.f64.abs(err.y) / sy)
+    }
+}
+
+impl sim.InnerProduct for BdfMfState {
+    fn dot(a: BdfMfState, b: BdfMfState) -> f64 { a.x * b.x + a.y * b.y }
+    fn jvp(f: (f64, BdfMfState) -> BdfMfState, t: f64, y: BdfMfState, f0: BdfMfState, dt: f64, v: BdfMfState) -> (BdfMfState, u64) {
+        sim.finite_difference_jvp(f, t, y, f0, dt, v)
+    }
+    fn precondition(r: BdfMfState) -> BdfMfState { r }
+}
+
+impl sim.AdaptivePreconditioner<(f64, f64)> for BdfMfState {
+    fn prepare(f: (f64, BdfMfState) -> BdfMfState, t: f64, y: BdfMfState, f0: BdfMfState, a: f64) -> (Option<(f64, f64)>, u64) {
+        let d = 1.4901161193847656e-08
+        let fx = f(t, BdfMfState { x: y.x + d, y: y.y })
+        let fy = f(t, BdfMfState { x: y.x, y: y.y + d })
+        let wx = 1.0 - a * (fx.x - f0.x) / d
+        let wy = 1.0 - a * (fy.y - f0.y) / d
+        if wx == 0.0 || wy == 0.0 || !std.f64.is_finite(wx) || !std.f64.is_finite(wy) {
+            return (.None, 2u64)
+        }
+        (.Some((1.0 / wx, 1.0 / wy)), 2u64)
+    }
+    fn apply(m: (f64, f64), r: BdfMfState) -> BdfMfState {
+        BdfMfState { x: r.x * m.0, y: r.y * m.1 }
+    }
+}
+
+priv fn bmf_field(t: f64, s: BdfMfState) -> BdfMfState {
+    BdfMfState { x: -1000.0 * s.x - s.y, y: -10.0 * s.y + 0.01 * s.x }
+}
+
+priv fn bmf_time_event(t: f64, s: BdfMfState) -> f64 { t - 0.02 }
+
+test "bdf2_jf and bdf2_ap match bdf2 on stiff scalar problems" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 3000u64, ..sim.Options.default() }
+    let direct = sim.bdf2(bmf_forced, 0.0, 1.0, 1.0, opts)
+    let calls_jf: u64 = 0
+    let jf = sim.bdf2_jf({ (t: f64, y: f64) -> f64 => { calls_jf += 1u64; bmf_forced(t, y) } }, 0.0, 1.0, 1.0, opts)
+    let calls_ap: u64 = 0
+    let ap = sim.bdf2_ap({ (t: f64, y: f64) -> f64 => { calls_ap += 1u64; bmf_forced(t, y) } }, 0.0, 1.0, 1.0, opts)
+    for r in [jf, ap] {
+        assert r.stop == sim.StopReason.ReachedEnd && !r.exhausted && r.t == 1.0
+        assert near(r.state, bmf_exact(1.0), 5.0e-4)
+        assert near(r.state, direct.state, 5.0e-4)
+    }
+    assert jf.nfev == calls_jf && ap.nfev == calls_ap
+
+    let jstiff = sim.bdf2_jf({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, sim.Options { rtol: 1.0e-3, atol: 1.0e-6, dt0: 1.0, max_steps: 300u64, ..sim.Options.default() })
+    let astiff = sim.bdf2_ap({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, sim.Options { rtol: 1.0e-3, atol: 1.0e-6, dt0: 1.0, max_steps: 300u64, ..sim.Options.default() })
+    assert !jstiff.exhausted && std.f64.abs(jstiff.state) < 1.0e-3
+    assert !astiff.exhausted && std.f64.abs(astiff.state) < 1.0e-3
+
+    let back_j = sim.bdf2_jf(bmf_forced, 1.0, bmf_exact(1.0), 0.0, opts)
+    let back_a = sim.bdf2_ap(bmf_forced, 1.0, bmf_exact(1.0), 0.0, opts)
+    assert back_j.t == 0.0 && near(back_j.state, 1.0, 5.0e-4) && back_j.dt_next < 0.0
+    assert back_a.t == 0.0 && near(back_a.state, 1.0, 5.0e-4) && back_a.dt_next < 0.0
+    let zero_j = sim.bdf2_jf(bmf_forced, 2.0, 5.0, 2.0, opts)
+    let zero_a = sim.bdf2_ap(bmf_forced, 2.0, 5.0, 2.0, opts)
+    assert zero_j.nfev == 0u64 && zero_j.state == 5.0 && zero_a.nfev == 0u64 && zero_a.state == 5.0
+    let capped: sim.Options = sim.Options { dt0: 0.001, max_steps: 2u64, ..opts }
+    let ex_j = sim.bdf2_jf(bmf_forced, 0.0, 1.0, 1.0, capped)
+    let ex_a = sim.bdf2_ap(bmf_forced, 0.0, 1.0, 1.0, capped)
+    assert ex_j.exhausted && ex_j.stop == sim.StopReason.MaxSteps
+    assert ex_a.exhausted && ex_a.stop == sim.StopReason.MaxSteps
+}
+
+test "matrix-free BDF2 observers and samplers match their plain drivers" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 3000u64, ..sim.Options.default() }
+    let plain_j = sim.bdf2_jf(bmf_forced, 0.0, 1.0, 1.0, opts)
+    let plain_a = sim.bdf2_ap(bmf_forced, 0.0, 1.0, 1.0, opts)
+
+    let jt: Vec<f64> = []
+    let je = sim.bdf2_jf_each(bmf_forced, 0.0, 1.0, 1.0, opts) { t, _ => jt.push(t) }
+    let at: Vec<f64> = []
+    let ae = sim.bdf2_ap_each(bmf_forced, 0.0, 1.0, 1.0, opts) { t, _ => at.push(t) }
+    assert je.steps == plain_j.steps && je.nfev == plain_j.nfev && je.state == plain_j.state
+    assert ae.steps == plain_a.steps && ae.nfev == plain_a.nfev && ae.state == plain_a.state
+    assert jt.len() == je.steps + 1u64 && jt[0] == 0.0 && jt[jt.len() - 1u64] == 1.0
+    assert at.len() == ae.steps + 1u64 && at[0] == 0.0 && at[at.len() - 1u64] == 1.0
+
+    let times: [f64] = [0.0, 0.25, 0.25, 0.5, 1.0]
+    let js: Vec<f64> = []
+    let jtime = sim.bdf2_jf_times(bmf_forced, 0.0, 1.0, 1.0, opts, times) { _, y => js.push(y) }?
+    let as: Vec<f64> = []
+    let atime = sim.bdf2_ap_times(bmf_forced, 0.0, 1.0, 1.0, opts, times) { _, y => as.push(y) }?
+    assert jtime.steps == plain_j.steps && jtime.nfev == plain_j.nfev
+    assert atime.steps == plain_a.steps && atime.nfev == plain_a.nfev
+    assert js.len() == 5u64 && as.len() == 5u64 && js[1] == js[2] && as[1] == as[2]
+    assert near(js[3], bmf_exact(0.5), 1.0e-3) && near(as[3], bmf_exact(0.5), 1.0e-3)
+    let bad = try {
+        let _ = sim.bdf2_jf_times(bmf_forced, 0.0, 1.0, 1.0, opts, [0.0, 0.5, 0.25]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad == 2u64
+    let bad_a = try {
+        let _ = sim.bdf2_ap_times(bmf_forced, 0.0, 1.0, 1.0, opts, [0.0, 1.5]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad_a == 1u64
+
+    let bj: Vec<f64> = []
+    let back_j = sim.bdf2_jf_each(bmf_forced, 1.0, bmf_exact(1.0), 0.0, opts) { t, _ => bj.push(t) }
+    let ba: Vec<f64> = []
+    let back_a = sim.bdf2_ap_each(bmf_forced, 1.0, bmf_exact(1.0), 0.0, opts) { t, _ => ba.push(t) }
+    assert back_j.t == 0.0 && bj[0] == 1.0 && bj[bj.len() - 1u64] == 0.0
+    assert back_a.t == 0.0 && ba[0] == 1.0 && ba[ba.len() - 1u64] == 0.0
+    let zj: u64 = 0
+    let zero_j = sim.bdf2_jf_each(bmf_forced, 2.0, 5.0, 2.0, opts) { _, _ => zj += 1u64 }
+    assert zero_j.nfev == 0u64 && zj == 1u64
+}
+
+test "matrix-free BDF2 segments emit contiguous Hermite segments" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 3000u64, ..sim.Options.default() }
+    let plain_j = sim.bdf2_jf(bmf_forced, 0.0, 1.0, 1.0, opts)
+    let plain_a = sim.bdf2_ap(bmf_forced, 0.0, 1.0, 1.0, opts)
+    let js: Vec<f64> = []
+    let jd: Vec<sim.Ros23Dense<f64>> = []
+    let jseg = sim.bdf2_jf_segments(bmf_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        js.push(t)
+        jd.push(d)
+    }
+    let as_: Vec<f64> = []
+    let ad: Vec<sim.Ros23Dense<f64>> = []
+    let aseg = sim.bdf2_ap_segments(bmf_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        as_.push(t)
+        ad.push(d)
+    }
+    assert jseg.steps == plain_j.steps && jseg.nfev == plain_j.nfev && jseg.state == plain_j.state
+    assert aseg.steps == plain_a.steps && aseg.nfev == plain_a.nfev && aseg.state == plain_a.state
+    assert js.len() == jseg.steps && as_.len() == aseg.steps && js[0] == 0.0 && as_[0] == 0.0
+    for i in 0..js.len() {
+        assert jd[i].dt > 0.0 && ad[i].dt > 0.0
+        if i > 0u64 {
+            assert near(js[i], js[i - 1u64] + jd[i - 1u64].dt, 1.0e-14)
+            assert near(as_[i], as_[i - 1u64] + ad[i - 1u64].dt, 1.0e-14)
+        }
+        assert near(jd[i].eval(0.5), bmf_exact(js[i] + 0.5 * jd[i].dt), 2.0e-3)
+        assert near(ad[i].eval(0.5), bmf_exact(as_[i] + 0.5 * ad[i].dt), 2.0e-3)
+    }
+    let back_count: u64 = 0
+    let back_j = sim.bdf2_jf_segments(bmf_forced, 0.5, bmf_exact(0.5), 0.0, opts) { _, h, _ => back_count += if h < 0.0 { 0u64 } else { 100u64 } }
+    let back_a = sim.bdf2_ap_segments(bmf_forced, 0.5, bmf_exact(0.5), 0.0, opts) { _, h, _ => back_count += if h < 0.0 { 0u64 } else { 100u64 } }
+    assert back_j.t == 0.0 && near(back_j.state, 1.0, 1.0e-3)
+    assert back_a.t == 0.0 && near(back_a.state, 1.0, 1.0e-3) && back_count == 0u64
+}
+
+test "matrix-free BDF2 events find terminal roots with direction and parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 3000u64, ..sim.Options.default() }
+    let fall: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let rise: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let hj = sim.bdf2_jf_event(bmf_line, bmf_ground, 0.0, 1.0, 1.5, opts, fall)
+    let ha = sim.bdf2_ap_event(bmf_line, bmf_ground, 0.0, 1.0, 1.5, opts, fall)
+    for h in [hj, ha] {
+        assert h.found && h.stop == sim.StopReason.Event && !h.exhausted
+        assert near(h.t, 1.0, 1.0e-4) && near(h.state, 0.0, 1.0e-4)
+    }
+    let mj = sim.bdf2_jf_event(bmf_line, bmf_ground, 0.0, 1.0, 1.5, opts, rise)
+    let pj = sim.bdf2_jf(bmf_line, 0.0, 1.0, 1.5, opts)
+    assert !mj.found && mj.steps == pj.steps && mj.nfev == pj.nfev && mj.state == pj.state
+    let ma = sim.bdf2_ap_event(bmf_line, bmf_ground, 0.0, 1.0, 1.5, opts, rise)
+    let pa = sim.bdf2_ap(bmf_line, 0.0, 1.0, 1.5, opts)
+    assert !ma.found && ma.nfev == pa.nfev && ma.state == pa.state
+    let zj = sim.bdf2_jf_event(bmf_line, bmf_ground, 2.0, 5.0, 2.0, opts, fall)
+    let za = sim.bdf2_ap_event(bmf_line, bmf_ground, 2.0, 5.0, 2.0, opts, fall)
+    assert !zj.found && zj.nfev == 0u64 && zj.g == 5.0 && !za.found && za.nfev == 0u64 && za.g == 5.0
+    let back = sim.bdf2_ap_event(bmf_line, bmf_ground, 1.0, -0.25, 0.0, opts, sim.EventOptions.default())
+    assert back.found && near(back.t, 0.75, 1.0e-4)
+}
+
+test "matrix-free BDF2 paths integrate custom states with exact call counts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-7, dt0: 0.005, max_steps: 2000u64, ..sim.Options.default() }
+    let y0 = BdfMfState { x: 1.0, y: 2.0 }
+    let cj: u64 = 0
+    let rj = sim.bdf2_jf({ (t: f64, s: BdfMfState) -> BdfMfState => { cj += 1u64; bmf_field(t, s) } }, 0.0, y0, 0.2, opts)
+    let ca: u64 = 0
+    let ra = sim.bdf2_ap({ (t: f64, s: BdfMfState) -> BdfMfState => { ca += 1u64; bmf_field(t, s) } }, 0.0, y0, 0.2, opts)
+    assert rj.stop == sim.StopReason.ReachedEnd && rj.nfev == cj && std.f64.abs(rj.state.x) < 1.0e-2
+    assert ra.stop == sim.StopReason.ReachedEnd && ra.nfev == ca && std.f64.abs(ra.state.x) < 1.0e-2
+    assert near(rj.state.x, ra.state.x, 1.0e-3) && near(rj.state.y, ra.state.y, 1.0e-3)
+
+    let steps: u64 = 0
+    let ej = sim.bdf2_jf_each(bmf_field, 0.0, y0, 0.2, opts) { _, _ => steps += 1u64 }
+    assert ej.nfev == rj.nfev && ej.state.x == rj.state.x && steps == ej.steps + 1u64
+    let samples: u64 = 0
+    let ta = sim.bdf2_ap_times(bmf_field, 0.0, y0, 0.2, opts, [0.0, 0.1, 0.2]) { _, _ => samples += 1u64 }?
+    assert ta.nfev == ra.nfev && ta.state.x == ra.state.x && samples == 3u64
+    let segs: u64 = 0
+    let sj = sim.bdf2_jf_segments(bmf_field, 0.0, y0, 0.2, opts) { _, _, _ => segs += 1u64 }
+    assert sj.nfev == rj.nfev && segs == sj.steps
+    let ev = sim.EventOptions.default()
+    let hja = sim.bdf2_ap_event(bmf_field, bmf_time_event, 0.0, y0, 0.2, opts, ev)
+    let hjj = sim.bdf2_jf_event(bmf_field, bmf_time_event, 0.0, y0, 0.2, opts, ev)
+    assert hja.found && near(hja.t, 0.02, 1.0e-4) && hja.nfev > 0u64
+    assert hjj.found && near(hjj.t, 0.02, 1.0e-4) && hjj.nfev > 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bmf_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-7, dt0: 0.05, max_steps: 1000u64, ..sim.Options.default() }
+    let ev = sim.EventOptions.default()
+    let a = sim.bdf2_jf(bmf_forced, 0.0, 1.0, 0.5, opts).state
+    let b = sim.bdf2_ap(bmf_forced, 0.0, 1.0, 0.5, opts).state
+    let c = sim.bdf2_jf_each(bmf_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let d = sim.bdf2_ap_each(bmf_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let e = try { sim.bdf2_jf_times(bmf_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let f = try { sim.bdf2_ap_times(bmf_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let g = sim.bdf2_jf_segments(bmf_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let h = sim.bdf2_ap_segments(bmf_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let i = sim.bdf2_jf_event(bmf_line, bmf_ground, 0.0, 1.0, 0.5, opts, ev).t
+    let j = sim.bdf2_ap_event(bmf_line, bmf_ground, 0.0, 1.0, 0.5, opts, ev).t
+    a + b + c + d + e + f + g + h + i + j
+}
+
+test "matrix-free BDF2 drivers allocate nothing" {
+    let v = bmf_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

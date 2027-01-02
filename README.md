@@ -26,12 +26,12 @@ Built and tested with Blood `0.0.30`.
 | `adaptive.blood` | `Options`, `Dense<S>` (`Dense.eval`), `Step<S>` (`Step.accepted`), `rk45_step`, `Report<S>`, `StopReason`, `rk45` |
 | `dop853.blood` | `Dense853<S>` (`eval`), `Step853<S>` (`accepted`), `rk853_step`, `rk853`, `rk853_each`, `rk853_times` |
 | `dop853_hybrid.blood` | `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3` (DOP853 Continue/Stop/Reset callbacks and bounded multi-event drivers reusing `EventAction<S>`/`HybridReport<S>`) |
-| `stiff.blood` | `InnerProduct`, `Implicit<M>`, `AdaptivePreconditioner<M>`, `ROS23_D`, `ROS23_E32`, `RODAS4_GAMMA`, `Ros23Dense<S>`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_each`, `ros23_times`, `ros23_jf_step`, `ros23_jf`, `ros23_jf_each`, `ros23_jf_times`, `ros23_ap_step`, `ros23_ap`, `ros23_ap_each`, `ros23_ap_times`, `rodas4_step`, `rodas4`, `rodas4_jf_step`, `rodas4_jf`, `rodas4_jf_each`, `rodas4_jf_times`, `rodas4_ap_step`, `rodas4_ap`, `rodas4_ap_each`, `rodas4_ap_times`, `RODAS5_GAMMA`, `rodas5_step`, `rodas5`, `rodas5_each`, `rodas5_times`, `rodas5_jf_step`, `rodas5_jf`, `rodas5_jf_each`, `rodas5_jf_times`, `rodas5_ap_step`, `rodas5_ap`, `rodas5_ap_each`, `rodas5_ap_times`, `bdf2`, `bdf2_each`, `bdf2_times` |
-| `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event`, `locate_event_ros23`, `ros23_event`, `ros23_jf_event`, `ros23_ap_event`, `rodas4_jf_event`, `rodas4_ap_event`, `rodas5_event`, `rodas5_jf_event`, `rodas5_ap_event`, `bdf2_event` |
+| `stiff.blood` | `InnerProduct`, `Implicit<M>`, `AdaptivePreconditioner<M>`, `ROS23_D`, `ROS23_E32`, `RODAS4_GAMMA`, `Ros23Dense<S>`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_each`, `ros23_times`, `ros23_jf_step`, `ros23_jf`, `ros23_jf_each`, `ros23_jf_times`, `ros23_ap_step`, `ros23_ap`, `ros23_ap_each`, `ros23_ap_times`, `rodas4_step`, `rodas4`, `rodas4_jf_step`, `rodas4_jf`, `rodas4_jf_each`, `rodas4_jf_times`, `rodas4_ap_step`, `rodas4_ap`, `rodas4_ap_each`, `rodas4_ap_times`, `RODAS5_GAMMA`, `rodas5_step`, `rodas5`, `rodas5_each`, `rodas5_times`, `rodas5_jf_step`, `rodas5_jf`, `rodas5_jf_each`, `rodas5_jf_times`, `rodas5_ap_step`, `rodas5_ap`, `rodas5_ap_each`, `rodas5_ap_times`, `bdf2`, `bdf2_each`, `bdf2_times`, `bdf2_jf`, `bdf2_jf_each`, `bdf2_jf_times`, `bdf2_ap`, `bdf2_ap_each`, `bdf2_ap_times` |
+| `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event`, `locate_event_ros23`, `ros23_event`, `ros23_jf_event`, `ros23_ap_event`, `rodas4_jf_event`, `rodas4_ap_event`, `rodas5_event`, `rodas5_jf_event`, `rodas5_ap_event`, `bdf2_event`, `bdf2_jf_event`, `bdf2_ap_event` |
 | `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `ros23_hybrid`, `ros23_hybrid2`, `ros23_hybrid3`, `ros23_jf_hybrid`, `ros23_jf_hybrid2`, `ros23_jf_hybrid3`, `ros23_ap_hybrid`, `ros23_ap_hybrid2`, `ros23_ap_hybrid3`, `rodas4_hybrid`, `rodas4_hybrid2`, `rodas4_hybrid3`, `rodas4_jf_hybrid`, `rodas4_jf_hybrid2`, `rodas4_jf_hybrid3`, `rodas4_ap_hybrid`, `rodas4_ap_hybrid2`, `rodas4_ap_hybrid3`, `rodas5_hybrid`, `rodas5_hybrid2`, `rodas5_hybrid3`, `rodas5_jf_hybrid`, `rodas5_jf_hybrid2`, `rodas5_jf_hybrid3`, `rodas5_ap_hybrid`, `rodas5_ap_hybrid2`, `rodas5_ap_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers and stiff dense-output hybrids) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
-| `segments.blood` | `rk45_segments`, `rk853_segments`, `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments`, `rodas4_jf_segments`, `rodas4_ap_segments`, `rodas5_segments`, `rodas5_jf_segments`, `rodas5_ap_segments`, `bdf2_segments` (per-step dense interpolant segments for buffering or plotting) |
+| `segments.blood` | `rk45_segments`, `rk853_segments`, `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments`, `rodas4_jf_segments`, `rodas4_ap_segments`, `rodas5_segments`, `rodas5_jf_segments`, `rodas5_ap_segments`, `bdf2_segments`, `bdf2_jf_segments`, `bdf2_ap_segments` (per-step dense interpolant segments for buffering or plotting) |
 | `mechanics.blood` | `Particle<S>` (`pos`, `vel`), `Particle.at/new/derivative/kinetic_energy/hermite`, `symplectic_euler_step`, `velocity_verlet_step`, `yoshida4_step`, `yoshida6_step` |
 | `nbody.blood` | `Body<S>`, `Body.at/new`, `nbody_accel`, `nbody_step`, `nbody_energy` (pairwise gravity, softening, leapfrog) |
 | `bench.blood` | `bench_*` entry points for `blood bench` |
@@ -259,13 +259,16 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   `AdaptivePreconditioner<M>` states, and count every Krylov and `prepare` evaluation exactly.
 - Adaptive variable-step BDF2: `bdf2` (with `bdf2_each`, `bdf2_times`, `bdf2_segments` and
   `bdf2_event`) provides an L-stable second-order backward differentiation solver on top of
-  `S: Implicit<M>`. The first accepted step is backward Euler; later steps use variable-step
-  BDF2 with simplified Newton and one `Implicit<M>` factor per solve. Local error is estimated
-  by Richardson comparison of the full step with two half steps (controller exponent `-1/3`,
-  `-1/2` on the startup step), and accepted steps carry cubic Hermite `Ros23Dense` output for
-  observers, requested-time sampling, segments and terminal events. All paths support forward
-  and backward runs, zero spans, exhaustion and exact `nfev`; matrix-free and higher-order BDF
-  variants are future work.
+  `S: Implicit<M>`; `bdf2_jf`/`bdf2_ap` provide the same solver for `S: InnerProduct` states
+  using BiCGSTAB with `InnerProduct.jvp` and optional `AdaptivePreconditioner<M>` factors,
+  together with matching `_each`, `_times`, `_segments` and `_event` drivers. The first
+  accepted step is backward Euler; later steps use variable-step BDF2 with simplified Newton
+  and one factor per solve. Local error is estimated by Richardson comparison of the full
+  step with two half steps (controller exponent `-1/3`, `-1/2` on the startup step), and
+  accepted steps carry cubic Hermite `Ros23Dense` output for observers, requested-time
+  sampling, segments and terminal events. All paths support forward and backward runs, zero
+  spans, exhaustion and exact `nfev` (counting every Krylov and `prepare` evaluation);
+  higher-order BDF and Radau IIA variants are future work.
 - Forward and backward time, zero span, `dt0`/`dt_max` and FSAL reuse work as in `rk45`.
 - Stop reasons: `ReachedEnd`, `MaxSteps`, `Stalled` (a singular or non-finite factor shrinks the
   step until it stalls) and `NonFinite` (non-finite stage/error with a valid factor).
@@ -275,7 +278,7 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   custom `InnerProduct.jvp` hooks can supply analytic Jacobian products and
   `InnerProduct.precondition`/`apply_preconditioner` hooks can supply right preconditioners;
   built-in vector states get the full shifted-system inverse as a preconditioner while scalars
-  use identity. Higher-order BDF/Radau IIA methods and matrix-free BDF are future work. See
+  use identity. Higher-order BDF and Radau IIA methods are future work. See
   [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and references.
 
 ## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
@@ -569,10 +572,11 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
   requested times; `ros23_event`/`ros23_jf_event` require finite positive `event_options.tol`
   and positive `max_iter`. The matrix-free Rodas4/Rodas5 `_each`, `_times`, `_segments`, `_event`
   and `_hybrid` drivers use the same preconditions and options as their plain drivers.
-- `bdf2`, `bdf2_each`, `bdf2_times`, `bdf2_segments` and `bdf2_event` use the same
-  preconditions as `ros23` (plus finite positive `event_options.tol` and positive `max_iter`
-  for events); `bdf2_times` fails with `std.Malformed { at }` on invalid requested times.
-- Not shipped yet: higher-order BDF/Radau IIA methods and matrix-free BDF.
+- `bdf2`, `bdf2_jf`, `bdf2_ap` and their `_each`, `_times`, `_segments` and `_event` variants
+  use the same preconditions as `ros23` (plus finite positive `event_options.tol` and positive
+  `max_iter` for events); `_times` drivers fail with `std.Malformed { at }` on invalid requested
+  times.
+- Not shipped yet: higher-order BDF and Radau IIA methods.
 
 ## Comparison with other ecosystems
 
@@ -597,18 +601,17 @@ push and record.
 | Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
 | Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (ROS23 steps and particles) | yes (orders 4-7) |
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
-| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; terminal events and hybrids on all ROS23 paths and matrix-free Rodas4/Rodas5 paths (plus direct Rodas4/Rodas5); terminal events on BDF2; up to 3 independent named events on DOPRI5, DOP853 and every ROS23/Rodas4/Rodas5 path | SciPy events, DiffEq callbacks, CVODE rootfinding |
+| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; terminal events and hybrids on all ROS23 paths and matrix-free Rodas4/Rodas5 paths (plus direct Rodas4/Rodas5); terminal events on all BDF2 paths; up to 3 independent named events on DOPRI5, DOP853 and every ROS23/Rodas4/Rodas5 path | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Backward integration | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
-| Output / observer | `rk45_each`/`rk853_each` and `_each`/`_times`/`_segments` on all ROS23, Rodas4/Rodas5 and BDF2 paths, `ros23_times`/`ros23_jf_times`, `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853`/`locate_event_ros23` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
+| Output / observer | `rk45_each`/`rk853_each` and `_each`/`_times`/`_segments` on all ROS23, Rodas4/Rodas5 and BDF2 paths (direct, matrix-free, adaptive-preconditioned), `ros23_times`/`ros23_jf_times`, `rk45_segments`/`rk853_segments`, `locate_event`/`locate_event853`/`locate_event_ros23` | `t_eval`, observers, `integrate_times`, `saveat`, dense output objects |
 | Symplectic particle steppers | symplectic Euler, Verlet, Yoshida-4, Hermite interpolation | odeint symplectic Euler/RKN; DiffEq symplectic |
 | N-body gravity helpers | `Body`, `nbody_accel`, `nbody_step`, `nbody_energy` (softened, pairwise) | not in SciPy/Rust `ode_solvers`; DiffEq has `NBodySimulator` |
-| Stiff / implicit | ROS23 (order 2), Rodas4 (order 4), Rodas5 (order 5), adaptive variable-step BDF2; direct `Implicit<M>`, matrix-free BiCGSTAB or `AdaptivePreconditioner<M>` | Radau, BDF, Rosenbrock, CVODE |
+| Stiff / implicit | ROS23 (order 2), Rodas4 (order 4), Rodas5 (order 5), adaptive variable-step BDF2; direct `Implicit<M>`, matrix-free BiCGSTAB or `AdaptivePreconditioner<M>`, including matrix-free and preconditioned BDF2 | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: higher-order BDF or Radau IIA stiff methods and matrix-free BDF
-(`docs/STIFF.md`).
+Next steps, in priority order: higher-order BDF or Radau IIA stiff methods (`docs/STIFF.md`).
 
 ## Examples
 
@@ -624,10 +627,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.42.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.43.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.42.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.43.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -666,7 +669,7 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `dop853_hybrid_tests.blood`, `stiff_segments_tests.blood`, `stiff_hybrid_tests.blood`,
 `rodas4_mf_tests.blood`, `rodas5_tests.blood`, `rodas5_surface_tests.blood`,
 `rodas5_mf_tests.blood`, `stiff_mf_surface_tests.blood`, `stiff_multi_hybrid_tests.blood`,
-`stiff_rodas_multi_hybrid_tests.blood`, `bdf2_tests.blood`): 254 tests
+`stiff_rodas_multi_hybrid_tests.blood`, `bdf2_tests.blood`, `bdf2_mf_tests.blood`): 260 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -691,8 +694,9 @@ precision-aware matrix-free paths, custom `jvp` and preconditioner hooks, ROS23 
 dense output with exact `nfev` and stop reasons, ROS23 requested-time sampling, accepted-step
 observers and terminal events on all ROS23 paths, Rodas4/Rodas5 direct and matrix-free
 observability, segments, events, hybrids, two/three-event multi-event hybrids on all stiff
-paths, adaptive variable-step BDF2 (stiff linear/nonlinear/L-stable cases, exact call counts,
-dense sampling, segments, events and zero allocation) and custom-state coverage
+paths, adaptive variable-step BDF2 on direct, matrix-free and adaptive-preconditioned paths
+(stiff linear/nonlinear/L-stable/custom-state cases, exact call counts, dense sampling,
+segments, events and zero allocation) and custom-state coverage
 (forward/backward, duplicates, validation, exhaustion, particle/custom states,
 rejected-attempt suppression, endpoint/t0 roots),
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite

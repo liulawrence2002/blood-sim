@@ -3812,3 +3812,655 @@ pub fn bdf2_times<S: Implicit<M> + Space + Copy, M: Copy>(
         continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
     }
 }
+
+// Solve one implicit BDF2 equation matrix-free: simplified Newton with BiCGSTAB solves of
+// `(I - beta J) delta = residual`, where J is applied by `InnerProduct.jvp` at `(t_new, y_pred)`
+// and right preconditioners come from `InnerProduct.apply_preconditioner`.
+priv fn bdf2_solve_jf<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    y_prev: S,
+    h_prev: f64,
+    h: f64,
+    has_prev: bool,
+    options: Options,
+) -> (S, S, bool, u64) {
+    let t_new = t + h
+    let (y_pred, beta) = if has_prev && h_prev != 0.0 && finite(h_prev) {
+        let r = h / h_prev
+        let inv = 1.0 / (1.0 + 2.0 * r)
+        let a = (1.0 + r) * (1.0 + r) * inv
+        let b = -(r * r) * inv
+        (y.scale(a).add(y_prev.scale(b)), h * (1.0 + r) * inv)
+    } else {
+        (y.clone(), h)
+    }
+    let f_pred = f(t_new, y_pred)
+    if !finite(f_pred.norm()) {
+        return (y_pred, f_pred, false, 1u64)
+    }
+    loop (
+        iter: u32 = 0u32,
+        y_guess: S = y_pred,
+        f_guess: S = f_pred,
+        calls: u64 = 1u64,
+    ) {
+        if iter >= BDF2_MAX_NEWTON {
+            return (y_guess, f_guess, false, calls)
+        }
+        let residual = f_guess.scale(beta).sub(y_guess.sub(y_pred))
+        let (delta, ok_lin, lin_calls) = bicgstab(f, t_new, y_pred, f_pred, beta, beta, residual)
+        let calls_lin = calls + lin_calls
+        if !ok_lin || !finite(delta.norm()) {
+            return (y_guess, f_guess, false, calls_lin)
+        }
+        let y_next = y_guess.add(delta)
+        if !finite(y_next.norm()) {
+            return (y_next, f_guess, false, calls_lin)
+        }
+        let f_next = f(t_new, y_next)
+        let used = calls_lin + 1u64
+        if !finite(f_next.norm()) {
+            return (y_next, f_next, false, used)
+        }
+        let res_new = f_next.scale(beta).sub(y_next.sub(y_pred))
+        let scaled = res_new.scaled_error(y_guess, y_next, options.rtol, options.atol)
+        if scaled <= 0.05 {
+            return (y_next, f_next, true, used)
+        }
+        continue(iter + 1u32, y_next, f_next, used)
+    }
+}
+
+// Adaptive-preconditioned BDF2 solve: one `AdaptivePreconditioner.prepare` factor per solve,
+// reused by every BiCGSTAB Newton iteration of that solve.
+priv fn bdf2_solve_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    y_prev: S,
+    h_prev: f64,
+    h: f64,
+    has_prev: bool,
+    options: Options,
+) -> (S, S, bool, u64) {
+    let t_new = t + h
+    let (y_pred, beta) = if has_prev && h_prev != 0.0 && finite(h_prev) {
+        let r = h / h_prev
+        let inv = 1.0 / (1.0 + 2.0 * r)
+        let a = (1.0 + r) * (1.0 + r) * inv
+        let b = -(r * r) * inv
+        (y.scale(a).add(y_prev.scale(b)), h * (1.0 + r) * inv)
+    } else {
+        (y.clone(), h)
+    }
+    let f_pred = f(t_new, y_pred)
+    if !finite(f_pred.norm()) {
+        return (y_pred, f_pred, false, 1u64)
+    }
+    let (mf, prep_calls) = AdaptivePreconditioner.prepare(f, t_new, y_pred, f_pred, beta)
+    let start_calls = 1u64 + prep_calls
+    loop (
+        iter: u32 = 0u32,
+        y_guess: S = y_pred,
+        f_guess: S = f_pred,
+        calls: u64 = start_calls,
+    ) {
+        if iter >= BDF2_MAX_NEWTON {
+            return (y_guess, f_guess, false, calls)
+        }
+        let residual = f_guess.scale(beta).sub(y_guess.sub(y_pred))
+        let (delta, ok_lin, lin_calls) = bicgstab_ap(f, t_new, y_pred, f_pred, beta, beta, residual, mf)
+        let calls_lin = calls + lin_calls
+        if !ok_lin || !finite(delta.norm()) {
+            return (y_guess, f_guess, false, calls_lin)
+        }
+        let y_next = y_guess.add(delta)
+        if !finite(y_next.norm()) {
+            return (y_next, f_guess, false, calls_lin)
+        }
+        let f_next = f(t_new, y_next)
+        let used = calls_lin + 1u64
+        if !finite(f_next.norm()) {
+            return (y_next, f_next, false, used)
+        }
+        let res_new = f_next.scale(beta).sub(y_next.sub(y_pred))
+        let scaled = res_new.scaled_error(y_guess, y_next, options.rtol, options.atol)
+        if scaled <= 0.05 {
+            return (y_next, f_next, true, used)
+        }
+        continue(iter + 1u32, y_next, f_next, used)
+    }
+}
+
+// One adaptive matrix-free BDF2 attempt of signed step `h`: full step plus two half steps from the
+// same history for the Richardson local error estimate, with cubic Hermite dense output.
+// Returns `(attempt, f_new, ok, calls)`.
+priv fn bdf2_try_jf<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f_cur: S,
+    y_prev: S,
+    h_prev: f64,
+    h: f64,
+    has_prev: bool,
+    options: Options,
+    err_prev: f64,
+) -> (Ros23Step<S>, S, bool, u64) {
+    let (y_full, _, ok_full, c_full) = bdf2_solve_jf(f, t, y, y_prev, h_prev, h, has_prev, options)
+    if !ok_full {
+        return (ros23_failed(h), f_cur, false, c_full)
+    }
+    let (y_mid, _, ok_mid, c_mid) = bdf2_solve_jf(f, t, y, y_prev, h_prev, 0.5 * h, has_prev, options)
+    if !ok_mid {
+        return (ros23_failed(h), f_cur, false, c_full + c_mid)
+    }
+    let (y_half, f_half, ok_half, c_half) = bdf2_solve_jf(f, t + 0.5 * h, y_mid, y, 0.5 * h, 0.5 * h, has_prev, options)
+    if !ok_half {
+        return (ros23_failed(h), f_half, false, c_full + c_mid + c_half)
+    }
+    let used = c_full + c_mid + c_half
+    let err = if has_prev {
+        y_half.sub(y_full).scale(-0.3333333333333333)
+    } else {
+        y_full.sub(y_half)
+    }
+    let exponent = if has_prev { BDF2_ERROR_EXPONENT } else { BDF2_FIRST_EXPONENT }
+    let attempt = ros23_finish_with(y, y_half, f_cur, f_half, err, h, options, err_prev, exponent)
+    (attempt, f_half, true, used)
+}
+
+
+// One adaptive adaptive-preconditioned matrix-free BDF2 attempt of signed step `h`: full step plus two half steps from the
+// same history for the Richardson local error estimate, with cubic Hermite dense output.
+// Returns `(attempt, f_new, ok, calls)`.
+priv fn bdf2_try_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f_cur: S,
+    y_prev: S,
+    h_prev: f64,
+    h: f64,
+    has_prev: bool,
+    options: Options,
+    err_prev: f64,
+) -> (Ros23Step<S>, S, bool, u64) {
+    let (y_full, _, ok_full, c_full) = bdf2_solve_ap(f, t, y, y_prev, h_prev, h, has_prev, options)
+    if !ok_full {
+        return (ros23_failed(h), f_cur, false, c_full)
+    }
+    let (y_mid, _, ok_mid, c_mid) = bdf2_solve_ap(f, t, y, y_prev, h_prev, 0.5 * h, has_prev, options)
+    if !ok_mid {
+        return (ros23_failed(h), f_cur, false, c_full + c_mid)
+    }
+    let (y_half, f_half, ok_half, c_half) = bdf2_solve_ap(f, t + 0.5 * h, y_mid, y, 0.5 * h, 0.5 * h, has_prev, options)
+    if !ok_half {
+        return (ros23_failed(h), f_half, false, c_full + c_mid + c_half)
+    }
+    let used = c_full + c_mid + c_half
+    let err = if has_prev {
+        y_half.sub(y_full).scale(-0.3333333333333333)
+    } else {
+        y_full.sub(y_half)
+    }
+    let exponent = if has_prev { BDF2_ERROR_EXPONENT } else { BDF2_FIRST_EXPONENT }
+    let attempt = ros23_finish_with(y, y_half, f_cur, f_half, err, h, options, err_prev, exponent)
+    (attempt, f_half, true, used)
+}
+
+/// /// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with adaptive
+/// matrix-free BDF2 using `InnerProduct` JVPs.
+///
+/// Same BDF2 algorithm, backward-Euler startup, Richardson full-vs-half-step local error
+/// control, controller exponents, `Options`/`Report`/`StopReason` and exact `nfev`
+/// accounting as `bdf2`; matrix-free stage solves use BiCGSTAB with `InnerProduct.jvp`
+/// (and `AdaptivePreconditioner.prepare` once per solve on `bdf2_ap`). Each linear solve
+/// counts its Krylov and preconditioner field evaluations exactly. Requires the same
+/// preconditions as `bdf2` and either `S: InnerProduct + Space + Copy` or
+/// `S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy`.
+pub fn bdf2_jf<S: InnerProduct + Space + Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try_jf(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+    }
+}
+/// /// Integrate from `t0` to `t1` (forward or backward) with adaptive matrix-free BDF2 and call
+/// `on_step(t, y)` at `t0` and after every accepted step. Same observer contract and parity
+/// as `bdf2_each`; zero span calls the observer once with `nfev = 0`.
+pub fn bdf2_jf_each<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    on_step: (f64, S) -> (),
+) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    on_step(t0, y0)
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try_jf(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_next = if last { t1 } else { t + h }
+            on_step(t_next, attempt.state)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+    }
+}
+/// /// Integrate from `t0` to `t1` (forward or backward) with adaptive matrix-free BDF2 and call
+/// `on_sample(t, y)` at each time in `times`, using the accepted step's cubic Hermite
+/// `Ros23Dense` interpolant. Same validation, ordering, duplicate, zero-span, exhaustion and
+/// no-extra-evaluation rules as `bdf2_times`; `std.Malformed { at }` reports the first
+/// offending time index.
+pub fn bdf2_jf_times<S: InnerProduct + Space + Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    times: [f64],
+    on_sample: (f64, S) -> (),
+) -> Report<S>
+    fails { std.Malformed }
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let n = times.len()
+    let forward = t1 >= t0
+    for i in 0..n {
+        let s = times[i]
+        let inside = if forward { s >= t0 && s <= t1 } else { s <= t0 && s >= t1 }
+        let ordered = i == 0u64 || if forward { times[i - 1u64] <= s } else { times[i - 1u64] >= s }
+        if !inside || !ordered {
+            fail std.Malformed { at: i }
+        }
+    }
+    let mut_next = 0u64
+    while mut_next < n && times[mut_next] == t0 {
+        on_sample(t0, y0)
+        mut_next += 1u64
+    }
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+        next: u64 = mut_next,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try_jf(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            while next < n && (if forward { times[next] <= t_end } else { times[next] >= t_end }) {
+                let s = times[next]
+                let theta = (s - t) / h
+                let sampled = if theta == 1.0 { attempt.state.clone() } else { attempt.dense.eval(theta) }
+                on_sample(s, sampled)
+                next += 1u64
+            }
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used, next)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
+    }
+}
+
+/// /// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with adaptive
+/// adaptive-preconditioned matrix-free BDF2 using `InnerProduct` JVPs and a step-adaptive right preconditioner factor.
+///
+/// Same BDF2 algorithm, backward-Euler startup, Richardson full-vs-half-step local error
+/// control, controller exponents, `Options`/`Report`/`StopReason` and exact `nfev`
+/// accounting as `bdf2`; matrix-free stage solves use BiCGSTAB with `InnerProduct.jvp`
+/// (and `AdaptivePreconditioner.prepare` once per solve on `bdf2_ap`). Each linear solve
+/// counts its Krylov and preconditioner field evaluations exactly. Requires the same
+/// preconditions as `bdf2` and either `S: InnerProduct + Space + Copy` or
+/// `S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy`.
+pub fn bdf2_ap<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try_ap(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+    }
+}
+/// /// Integrate from `t0` to `t1` (forward or backward) with adaptive adaptive-preconditioned matrix-free BDF2 and call
+/// `on_step(t, y)` at `t0` and after every accepted step. Same observer contract and parity
+/// as `bdf2_each`; zero span calls the observer once with `nfev = 0`.
+pub fn bdf2_ap_each<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    on_step: (f64, S) -> (),
+) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    on_step(t0, y0)
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try_ap(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_next = if last { t1 } else { t + h }
+            on_step(t_next, attempt.state)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+    }
+}
+/// /// Integrate from `t0` to `t1` (forward or backward) with adaptive adaptive-preconditioned matrix-free BDF2 and call
+/// `on_sample(t, y)` at each time in `times`, using the accepted step's cubic Hermite
+/// `Ros23Dense` interpolant. Same validation, ordering, duplicate, zero-span, exhaustion and
+/// no-extra-evaluation rules as `bdf2_times`; `std.Malformed { at }` reports the first
+/// offending time index.
+pub fn bdf2_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    times: [f64],
+    on_sample: (f64, S) -> (),
+) -> Report<S>
+    fails { std.Malformed }
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let n = times.len()
+    let forward = t1 >= t0
+    for i in 0..n {
+        let s = times[i]
+        let inside = if forward { s >= t0 && s <= t1 } else { s <= t0 && s >= t1 }
+        let ordered = i == 0u64 || if forward { times[i - 1u64] <= s } else { times[i - 1u64] >= s }
+        if !inside || !ordered {
+            fail std.Malformed { at: i }
+        }
+    }
+    let mut_next = 0u64
+    while mut_next < n && times[mut_next] == t0 {
+        on_sample(t0, y0)
+        mut_next += 1u64
+    }
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+        next: u64 = mut_next,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try_ap(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            while next < n && (if forward { times[next] <= t_end } else { times[next] >= t_end }) {
+                let s = times[next]
+                let theta = (s - t) / h
+                let sampled = if theta == 1.0 { attempt.state.clone() } else { attempt.dense.eval(theta) }
+                on_sample(s, sampled)
+                next += 1u64
+            }
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used, next)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
+    }
+}
