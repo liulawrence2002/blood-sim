@@ -3,6 +3,23 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.42.0 - 2027-01-01
+
+### Added
+
+- Adaptive variable-step BDF2 stiff solver in `src/stiff.blood`: `bdf2`, `bdf2_each` and
+  `bdf2_times`; plus `bdf2_segments` in `src/segments.blood` and `bdf2_event` in
+  `src/events.blood`. The solver is L-stable second-order backward differentiation on
+  `S: Implicit<M>`: backward Euler starts the history, variable-step BDF2 uses simplified
+  Newton with one `Implicit<M>` factor per full/half solve, and Richardson comparison of the
+  full step with two half steps supplies the local error estimate (controller exponent `-1/3`,
+  `-1/2` on the startup step). Accepted steps expose cubic Hermite `Ros23Dense` output for
+  observers, sampling, segments and terminal events with forward/backward runs, zero spans,
+  exhaustion, exact `nfev` and zero allocation.
+- 5 new tests in `src/tests/bdf2_tests.blood` (254 total) covering stiff linear/nonlinear
+  problems, L-stability, exact call counts, backward runs, zero spans, exhaustion, dense
+  sampling, segments, terminal events and zero allocation.
+
 ## 0.41.0 - 2027-01-01
 
 ### Added

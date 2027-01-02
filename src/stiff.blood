@@ -3454,3 +3454,361 @@ pub fn rodas5_ap_times<S: InnerProduct + AdaptivePreconditioner<M> + Space + Cop
         continue(t, y, attempt.dt_next, steps, rejected + 1, f0, 0.0, used, next)
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Adaptive variable-step BDF2: L-stable second-order backward differentiation formula with
+// Richardson (full step vs two half steps) local error control and cubic Hermite dense output.
+// ---------------------------------------------------------------------------------------------
+
+/// Newton iteration cap for one implicit BDF2 stage solve.
+priv const BDF2_MAX_NEWTON: u32 = 8u32
+/// Step-size exponent for the second-order BDF2 local error estimate: `-1/3`.
+priv const BDF2_ERROR_EXPONENT: f64 = -0.3333333333333333
+/// Step-size exponent for the first (backward Euler) step: `-1/2`.
+priv const BDF2_FIRST_EXPONENT: f64 = -0.5
+
+// Solve one implicit BDF2 equation `y_new = y_pred + beta f(t_new, y_new)` by simplified Newton
+// with one `Implicit<M>` factor at `(t_new, y_pred)`. Returns `(y_new, f_new, ok, calls)`.
+// With `has_prev == false` (or a zero/non-finite previous step) the formula reduces to backward
+// Euler (`y_new = y + h f(t_new, y_new)`), used for the first step of a run.
+priv fn bdf2_solve<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    y_prev: S,
+    h_prev: f64,
+    h: f64,
+    has_prev: bool,
+    options: Options,
+) -> (S, S, bool, u64) {
+    let t_new = t + h
+    let (y_pred, beta) = if has_prev && h_prev != 0.0 && finite(h_prev) {
+        let r = h / h_prev
+        let inv = 1.0 / (1.0 + 2.0 * r)
+        let a = (1.0 + r) * (1.0 + r) * inv
+        let b = -(r * r) * inv
+        (y.scale(a).add(y_prev.scale(b)), h * (1.0 + r) * inv)
+    } else {
+        (y.clone(), h)
+    }
+    let f_pred = f(t_new, y_pred)
+    if !finite(f_pred.norm()) {
+        return (y_pred, f_pred, false, 1u64)
+    }
+    let (fm, factor_calls) = Implicit.factor(f, t_new, y_pred, f_pred, beta)
+    let .Some(m) = fm else {
+        return (y_pred, f_pred, false, 1u64 + factor_calls)
+    }
+    let start_calls = 1u64 + factor_calls
+    loop (
+        iter: u32 = 0u32,
+        y_guess: S = y_pred,
+        f_guess: S = f_pred,
+        calls: u64 = start_calls,
+    ) {
+        if iter >= BDF2_MAX_NEWTON {
+            return (y_guess, f_guess, false, calls)
+        }
+        let residual = f_guess.scale(beta).sub(y_guess.sub(y_pred))
+        let delta = Implicit.solve(m, residual)
+        if !finite(delta.norm()) {
+            return (y_guess, f_guess, false, calls)
+        }
+        let y_next = y_guess.add(delta)
+        if !finite(y_next.norm()) {
+            return (y_guess, f_guess, false, calls)
+        }
+        let f_next = f(t_new, y_next)
+        let used = calls + 1u64
+        if !finite(f_next.norm()) {
+            return (y_next, f_next, false, used)
+        }
+        let res_new = f_next.scale(beta).sub(y_next.sub(y_pred))
+        let scaled = res_new.scaled_error(y_guess, y_next, options.rtol, options.atol)
+        if scaled <= 0.05 {
+            return (y_next, f_next, true, used)
+        }
+        continue(iter + 1u32, y_next, f_next, used)
+    }
+}
+
+// One adaptive BDF2 attempt of signed step `h`: compute the full step and two half steps from
+// the same history, estimate the local error of the half-step solution by Richardson
+// (`(y_half - y_full) / 3` for second-order BDF2, `y_full - y_half` for the first-order
+// backward Euler startup step), and build the `Ros23Step` with cubic Hermite dense output.
+// Returns `(attempt, f_new, ok, calls)`.
+priv fn bdf2_try<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t: f64,
+    y: S,
+    f_cur: S,
+    y_prev: S,
+    h_prev: f64,
+    h: f64,
+    has_prev: bool,
+    options: Options,
+    err_prev: f64,
+) -> (Ros23Step<S>, S, bool, u64) {
+    let (y_full, _, ok_full, c_full) = bdf2_solve(f, t, y, y_prev, h_prev, h, has_prev, options)
+    if !ok_full {
+        return (ros23_failed(h), f_cur, false, c_full)
+    }
+    let (y_mid, _, ok_mid, c_mid) = bdf2_solve(f, t, y, y_prev, h_prev, 0.5 * h, has_prev, options)
+    if !ok_mid {
+        return (ros23_failed(h), f_cur, false, c_full + c_mid)
+    }
+    let (y_half, f_half, ok_half, c_half) = bdf2_solve(f, t + 0.5 * h, y_mid, y, 0.5 * h, 0.5 * h, has_prev, options)
+    if !ok_half {
+        return (ros23_failed(h), f_half, false, c_full + c_mid + c_half)
+    }
+    let used = c_full + c_mid + c_half
+    let err = if has_prev {
+        y_half.sub(y_full).scale(-0.3333333333333333)
+    } else {
+        y_full.sub(y_half)
+    }
+    let exponent = if has_prev { BDF2_ERROR_EXPONENT } else { BDF2_FIRST_EXPONENT }
+    let attempt = ros23_finish_with(y, y_half, f_cur, f_half, err, h, options, err_prev, exponent)
+    (attempt, f_half, true, used)
+}
+
+/// Integrate `y' = f(t, y)` from `t0` to `t1` (forward or backward) with an adaptive
+/// variable-step BDF2 method using a direct `Implicit<M>` factor.
+///
+/// The first accepted step is backward Euler (L-stable, order 1); subsequent steps use the
+/// variable-step BDF2 formula `alpha0 y_{n+1} + alpha1 y_n + alpha2 y_{n-1} = h f(t_{n+1}, y_{n+1})`
+/// with `alpha0 = (1+2r)/(1+r)`, `alpha1 = -(1+r)`, `alpha2 = r^2/(1+r)` and
+/// `r = h / h_prev`, solved by simplified Newton with one `Implicit<M>` factor per attempt.
+/// The local error is estimated by Richardson comparison of the full step with two half steps
+/// (`(y_half - y_full)/3` for BDF2, `y_full - y_half` for the Euler startup step) through
+/// `Space.scaled_error`; the PI/I controller uses exponent `-1/3` (`-1/2` on the first step),
+/// safety `0.9` and clamp `[0.2, 5.0]`. Shares `Options`, `Report`, `StopReason`, automatic
+/// Hairer first step and `cap_step` with the other stiff drivers. `nfev` counts every field
+/// evaluation made by the full/half solves, including Jacobian factor columns. Failed solves
+/// reject and shrink the attempt; exhaustion and non-finite attempts stop like `ros23`.
+/// Requires the same preconditions as `ros23` (violations trap `requires_violation`).
+pub fn bdf2<S: Implicit<M> + Space + Copy, M: Copy>(f: (f64, S) -> S, t0: f64, move y0: S, t1: f64, options: Options) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+    }
+}
+/// Integrate from `t0` to `t1` (forward or backward) with adaptive BDF2 and call
+/// `on_step(t, y)` at `t0` and after every accepted step.
+///
+/// Same observer contract as `ros23_each`: rejected attempts are not reported, and an early
+/// stop reports only accepted steps before it. With a no-op observer this matches `bdf2` in
+/// `steps`, `rejected`, `nfev`, `stop` and `state`; a zero-length interval calls
+/// `on_step(t0, y0)` once with `nfev = 0`. Requires the same preconditions as `bdf2`.
+pub fn bdf2_each<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    on_step: (f64, S) -> (),
+) -> Report<S>
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let span = t1 - t0
+    on_step(t0, y0)
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if span > 0.0 { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_next = if last { t1 } else { t + h }
+            on_step(t_next, attempt.state)
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used)
+    }
+}
+/// Integrate from `t0` to `t1` (forward or backward) with adaptive BDF2 and call
+/// `on_sample(t, y)` at each time in `times`, using the cubic Hermite `Ros23Dense`
+/// interpolant of the accepted step that covers it.
+///
+/// Same validation, ordering, duplicate, zero-span, exhaustion and no-extra-evaluation rules
+/// as `ros23_times`: `times` must be sorted in the integration direction and inside
+/// `[t0, t1]` or the call fails with `std.Malformed { at }`; times equal to `t0`/`t1`
+/// use the endpoints and interior times use `Ros23Dense.eval`. The integration matches
+/// `bdf2` in `steps`, `rejected`, `nfev`, `stop` and `state`. Requires the same
+/// preconditions as `bdf2`.
+pub fn bdf2_times<S: Implicit<M> + Space + Copy, M: Copy>(
+    f: (f64, S) -> S,
+    t0: f64,
+    move y0: S,
+    t1: f64,
+    options: Options,
+    times: [f64],
+    on_sample: (f64, S) -> (),
+) -> Report<S>
+    fails { std.Malformed }
+    requires finite(t0) && finite(t1) && finite(t1 - t0) && finite(options.rtol) && options.rtol > 0.0 && finite(options.atol) && options.atol > 0.0 && finite(options.dt_max) && options.dt_max >= 0.0 && finite(options.dt0) && options.dt0 >= 0.0 && options.max_steps > 0u64
+{
+    let n = times.len()
+    let forward = t1 >= t0
+    for i in 0..n {
+        let s = times[i]
+        let inside = if forward { s >= t0 && s <= t1 } else { s <= t0 && s >= t1 }
+        let ordered = i == 0u64 || if forward { times[i - 1u64] <= s } else { times[i - 1u64] >= s }
+        if !inside || !ordered {
+            fail std.Malformed { at: i }
+        }
+    }
+    let mut_next = 0u64
+    while mut_next < n && times[mut_next] == t0 {
+        on_sample(t0, y0)
+        mut_next += 1u64
+    }
+    let span = t1 - t0
+    if span == 0.0 {
+        return Report { state: y0, t: t1, steps: 0, rejected: 0, dt_next: 0.0, exhausted: false, stop: StopReason.ReachedEnd, nfev: 0u64 }
+    }
+    let sgn: f64 = if forward { 1.0 } else { -1.0 }
+    let f_init = f(t0, y0)
+    let start = first_step(f, t0, y0, t1, f_init, options)
+    let initial_nfev = 1u64 + start.probes
+    loop (
+        t: f64 = t0,
+        y: S = y0,
+        dt: f64 = start.dt,
+        steps: u64 = 0,
+        rejected: u64 = 0,
+        f_cur: S = f_init,
+        y_prev: S = y0,
+        h_prev: f64 = 0.0,
+        has_prev: bool = false,
+        err_prev: f64 = 0.0,
+        nfev: u64 = initial_nfev,
+        next: u64 = mut_next,
+    ) {
+        let left = (t1 - t) * sgn
+        if left <= 0.0 {
+            break Report { state: y.clone(), t: t1, steps, rejected, dt_next: dt, exhausted: false, stop: StopReason.ReachedEnd, nfev }
+        }
+        if steps + rejected >= options.max_steps {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.MaxSteps, nfev }
+        }
+        let remaining = t1 - t
+        let last = std.f64.abs(dt) >= left
+        let h = if last { remaining } else { dt }
+        if h == 0.0 || (!last && t + h == t) {
+            break Report { state: y.clone(), t, steps, rejected, dt_next: dt, exhausted: true, stop: StopReason.Stalled, nfev }
+        }
+        let (attempt, f_new, ok, calls) = bdf2_try(f, t, y, f_cur, y_prev, h_prev, h, has_prev, options, err_prev)
+        let used = nfev + calls
+        if !ok {
+            continue(t, y, h * MIN_FACTOR, steps, rejected + 1u64, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
+        }
+        if !std.f64.is_finite(attempt.error) {
+            break Report { state: y.clone(), t, steps, rejected: rejected + 1u64, dt_next: attempt.dt_next, exhausted: true, stop: StopReason.NonFinite, nfev: used }
+        }
+        if attempt.error <= 1.0 {
+            let next_dt = cap_step(attempt.dt_next, options, sgn)
+            let t_end = if last { t1 } else { t + h }
+            while next < n && (if forward { times[next] <= t_end } else { times[next] >= t_end }) {
+                let s = times[next]
+                let theta = (s - t) / h
+                let sampled = if theta == 1.0 { attempt.state.clone() } else { attempt.dense.eval(theta) }
+                on_sample(s, sampled)
+                next += 1u64
+            }
+            if last {
+                break Report { state: attempt.state.clone(), t: t1, steps: steps + 1, rejected, dt_next: next_dt, exhausted: false, stop: StopReason.ReachedEnd, nfev: used }
+            }
+            continue(t + h, attempt.state, next_dt, steps + 1, rejected, f_new, y, h, true, attempt.error, used, next)
+        }
+        continue(t, y, attempt.dt_next, steps, rejected + 1, f_cur, y_prev, h_prev, has_prev, 0.0, used, next)
+    }
+}

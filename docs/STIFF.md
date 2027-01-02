@@ -142,6 +142,12 @@ pub fn rodas5_ap_hybrid<S: InnerProduct + AdaptivePreconditioner<M> + Space + Co
 pub fn rodas5_ap_hybrid2<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event_a, direction_a, event_b, direction_b, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 pub fn rodas5_ap_hybrid3<S: InnerProduct + AdaptivePreconditioner<M> + Space + Copy, M: Copy>(f, event_a, direction_a, event_b, direction_b, event_c, direction_c, t0, y0, t1, options, event_options, on_event) -> HybridReport<S>
 
+pub fn bdf2<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options) -> Report<S>
+pub fn bdf2_each<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_step) -> Report<S>
+pub fn bdf2_times<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, times, on_sample) -> Report<S>
+pub fn bdf2_segments<S: Implicit<M> + Space + Copy, M: Copy>(f, t0, y0, t1, options, on_segment) -> Report<S>
+pub fn bdf2_event<S: Implicit<M> + Space + Copy, M: Copy>(f, event, t0, y0, t1, options, event_options) -> EventReport<S>
+
 pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -> Option<EventHit<S>>
 ```
 
@@ -249,6 +255,19 @@ pub fn locate_event_ros23<S: Space + Copy>(dense, event, t, dt, event_options) -
   `_event`/`_hybrid` surface to custom `InnerProduct` states with BiCGSTAB or a per-step adaptive
   preconditioner factor.
 
+- **Adaptive variable-step BDF2** (`bdf2`, `bdf2_each`, `bdf2_times`, `bdf2_segments`,
+  `bdf2_event`): an L-stable second-order backward differentiation solver on `S: Implicit<M>`.
+  The first accepted step is backward Euler; later steps use the variable-step BDF2 formula
+  (`alpha0 y_{n+1} + alpha1 y_n + alpha2 y_{n-1} = h f(t_{n+1}, y_{n+1})` with
+  `r = h/h_prev`), solved by simplified Newton with one `Implicit<M>` factor per solve.
+  Local error is estimated by Richardson comparison of the full step with two half steps
+  (`(y_half - y_full)/3` for BDF2, `y_full - y_half` for the Euler startup step), controlled
+  through `Space.scaled_error` with exponent `-1/3` (`-1/2` on the startup step). Accepted
+  steps provide cubic Hermite `Ros23Dense` output for observers, requested-time sampling,
+  segments and terminal events with no extra field calls; `nfev` counts every full/half-solve
+  evaluation including Jacobian columns, and all paths support forward/backward runs, zero
+  spans, exhaustion and exact call counts.
+
 ## Diagnostics and stop reasons
 
 - `nfev` counts every call to `f` exactly. For the direct path each successful attempt costs
@@ -312,7 +331,8 @@ every BiCGSTAB half-iteration.
 - Requested-time sampling, accepted-step observers, segments, terminal event drivers and
   single/multi-event hybrids are available on all ROS23, Rodas4 and Rodas5 paths (direct,
   matrix-free and adaptive-preconditioned).
-- Higher-order stiff methods beyond `rodas5` (Radau IIA, BDF) are out of scope for now.
+- `bdf2` is direct-factor only (`S: Implicit<M>`); matrix-free BDF and higher-order BDF/Radau
+  IIA methods are out of scope for now.
 
 ## References
 

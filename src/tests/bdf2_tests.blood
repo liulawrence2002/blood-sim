@@ -1,0 +1,146 @@
+﻿/// Hermetic tests for the adaptive variable-step BDF2 stiff solver.
+namespace sim.tests
+
+priv fn bdf_forced(t: f64, y: f64) -> f64 { -y + t }
+
+priv fn bdf_exact(t: f64) -> f64 { t - 1.0 + 2.0 * std.f64.exp(-t) }
+
+priv fn bdf_prothero(t: f64, y: f64) -> f64 { -1000.0 * (y - std.f64.cos(t)) - std.f64.sin(t) }
+
+priv fn bdf_line(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn bdf_y_event(t: f64, y: f64) -> f64 { y }
+
+priv fn bdf_nan(t: f64, y: f64) -> f64 { std.f64.NAN }
+
+test "bdf2 integrates stiff linear and nonlinear problems with exact call counts" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 5000u64, ..sim.Options.default() }
+    let calls: u64 = 0
+    let rep = sim.bdf2({ (t: f64, y: f64) -> f64 => { calls += 1u64; bdf_forced(t, y) } }, 0.0, 1.0, 1.0, opts)
+    assert rep.stop == sim.StopReason.ReachedEnd && !rep.exhausted && rep.t == 1.0
+    assert rep.steps > 0u64 && rep.nfev == calls
+    assert near(rep.state, bdf_exact(1.0), 5.0e-4)
+
+    let pro = sim.bdf2(bdf_prothero, 0.0, 1.0, 1.0, opts)
+    assert pro.stop == sim.StopReason.ReachedEnd && !pro.exhausted
+    assert near(pro.state, std.f64.cos(1.0), 5.0e-3)
+    assert pro.steps < 2000u64
+
+    // L-stability: a huge negative eigenvalue with a large initial step contracts toward zero.
+    let stiff = sim.bdf2({ (_, y: f64) -> f64 => -1.0e6 * y }, 0.0, 1.0, 1.0, sim.Options { rtol: 1.0e-3, atol: 1.0e-6, dt0: 1.0, max_steps: 300u64, ..sim.Options.default() })
+    assert !stiff.exhausted && stiff.t == 1.0 && std.f64.abs(stiff.state) < 1.0e-3
+
+    // Backward run, zero span and step-limit exhaustion.
+    let back = sim.bdf2(bdf_forced, 1.0, bdf_exact(1.0), 0.0, opts)
+    assert back.stop == sim.StopReason.ReachedEnd && back.t == 0.0
+    assert near(back.state, 1.0, 5.0e-4) && back.dt_next < 0.0
+    let zero = sim.bdf2(bdf_nan, 2.0, 5.0, 2.0, opts)
+    assert zero.state == 5.0 && zero.steps == 0u64 && zero.nfev == 0u64 && zero.stop == sim.StopReason.ReachedEnd
+    let capped: sim.Options = sim.Options { dt0: 0.001, max_steps: 2u64, ..opts }
+    let exhausted = sim.bdf2(bdf_forced, 0.0, 1.0, 1.0, capped)
+    assert exhausted.exhausted && exhausted.stop == sim.StopReason.MaxSteps
+}
+
+test "bdf2_each and bdf2_times match bdf2 with dense sampling" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 5000u64, ..sim.Options.default() }
+    let plain = sim.bdf2(bdf_forced, 0.0, 1.0, 1.0, opts)
+    let ts: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let rep = sim.bdf2_each(bdf_forced, 0.0, 1.0, 1.0, opts) { t, y =>
+        ts.push(t)
+        ys.push(y)
+    }
+    assert rep.steps == plain.steps && rep.rejected == plain.rejected
+    assert rep.nfev == plain.nfev && rep.state == plain.state && rep.stop == plain.stop
+    assert ts.len() == rep.steps + 1u64 && ts[0] == 0.0 && ts[ts.len() - 1u64] == 1.0
+    for i in 0..ts.len() {
+        assert near(ys[i], bdf_exact(ts[i]), 1.0e-3)
+        if i + 1u64 < ts.len() {
+            assert ts[i] < ts[i + 1u64]
+        }
+    }
+
+    let times: [f64] = [0.0, 0.25, 0.5, 0.5, 1.0]
+    let samples: Vec<f64> = []
+    let sampled = sim.bdf2_times(bdf_forced, 0.0, 1.0, 1.0, opts, times) { _, y => samples.push(y) }?
+    assert sampled.steps == plain.steps && sampled.nfev == plain.nfev && sampled.state == plain.state
+    assert samples.len() == 5u64 && samples[0] == 1.0 && samples[2] == samples[3]
+    assert near(samples[1], bdf_exact(0.25), 1.0e-3)
+    assert near(samples[4], bdf_exact(1.0), 1.0e-3)
+
+    let bad = try {
+        let _ = sim.bdf2_times(bdf_forced, 0.0, 1.0, 1.0, opts, [0.0, 0.6, 0.4]) { _, _ => () }?
+        0u64
+    } catch {
+        std.Malformed { at } => at,
+    }
+    assert bad == 2u64
+
+    let back_ts: Vec<f64> = []
+    let back = sim.bdf2_each(bdf_forced, 1.0, bdf_exact(1.0), 0.0, opts) { t, _ => back_ts.push(t) }
+    assert back.t == 0.0 && back_ts[0] == 1.0 && back_ts[back_ts.len() - 1u64] == 0.0
+    let zero_ts: Vec<f64> = []
+    let zero = sim.bdf2_each(bdf_forced, 2.0, 5.0, 2.0, opts) { t, _ => zero_ts.push(t) }
+    assert zero.nfev == 0u64 && zero_ts.len() == 1u64 && zero_ts[0] == 2.0
+}
+
+test "bdf2_segments emits contiguous Hermite segments" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 5000u64, ..sim.Options.default() }
+    let starts: Vec<f64> = []
+    let dense: Vec<sim.Ros23Dense<f64>> = []
+    let rep = sim.bdf2_segments(bdf_forced, 0.0, 1.0, 1.0, opts) { t, _, d =>
+        starts.push(t)
+        dense.push(d)
+    }
+    let plain = sim.bdf2(bdf_forced, 0.0, 1.0, 1.0, opts)
+    assert rep.steps == plain.steps && rep.nfev == plain.nfev && rep.state == plain.state
+    assert starts.len() == rep.steps && starts[0] == 0.0
+    for i in 0..starts.len() {
+        let t = starts[i]
+        let h = dense[i].dt
+        assert h > 0.0
+        if i > 0u64 {
+            assert near(t, starts[i - 1u64] + dense[i - 1u64].dt, 1.0e-14)
+        }
+        assert near(dense[i].eval(0.0), bdf_exact(t), 1.0e-3)
+        assert near(dense[i].eval(0.5), bdf_exact(t + 0.5 * h), 1.0e-3)
+        assert near(dense[i].eval(1.0), bdf_exact(t + h), 1.0e-3)
+    }
+    assert near(starts[starts.len() - 1u64] + dense[dense.len() - 1u64].dt, 1.0, 1.0e-14)
+    let back = sim.bdf2_segments(bdf_forced, 0.5, bdf_exact(0.5), 0.0, opts) { _, h, d =>
+        assert h < 0.0
+        assert d.dt == h
+    }
+    assert back.t == 0.0 && near(back.state, 1.0, 1.0e-3)
+}
+
+test "bdf2_event finds a terminal root with direction and no-crossing parity" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-5, atol: 1.0e-8, dt0: 0.05, max_steps: 5000u64, ..sim.Options.default() }
+    let fall: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Falling, ..sim.EventOptions.default() }
+    let rise: sim.EventOptions = sim.EventOptions { direction: sim.Direction.Rising, ..sim.EventOptions.default() }
+    let hit = sim.bdf2_event(bdf_line, bdf_y_event, 0.0, 1.0, 1.5, opts, fall)
+    assert hit.found && hit.stop == sim.StopReason.Event && !hit.exhausted
+    assert near(hit.t, 1.0, 1.0e-4) && near(hit.state, 0.0, 1.0e-4) && near(hit.g, 0.0, 1.0e-4)
+    let missed = sim.bdf2_event(bdf_line, bdf_y_event, 0.0, 1.0, 1.5, opts, rise)
+    let plain = sim.bdf2(bdf_line, 0.0, 1.0, 1.5, opts)
+    assert !missed.found && missed.steps == plain.steps && missed.nfev == plain.nfev && missed.state == plain.state
+    let zero = sim.bdf2_event(bdf_line, bdf_y_event, 2.0, 5.0, 2.0, opts, fall)
+    assert !zero.found && zero.nfev == 0u64 && zero.state == 5.0 && zero.g == 5.0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bdf_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-4, atol: 1.0e-7, dt0: 0.05, max_steps: 1000u64, ..sim.Options.default() }
+    let ev = sim.EventOptions.default()
+    let a = sim.bdf2(bdf_forced, 0.0, 1.0, 0.5, opts).state
+    let b = sim.bdf2_each(bdf_forced, 0.0, 1.0, 0.5, opts, { _, _ => () }).state
+    let c = try { sim.bdf2_times(bdf_forced, 0.0, 1.0, 0.5, opts, [0.0, 0.25, 0.5], { _, _ => () })?.state } catch { std.Malformed { .. } => 0.0 }
+    let d = sim.bdf2_segments(bdf_forced, 0.0, 1.0, 0.5, opts, { _, _, _ => () }).state
+    let e = sim.bdf2_event(bdf_line, bdf_y_event, 0.0, 1.0, 0.5, opts, ev).t
+    a + b + c + d + e
+}
+
+test "bdf2 drivers allocate nothing" {
+    let v = bdf_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}

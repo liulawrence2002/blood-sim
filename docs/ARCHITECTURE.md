@@ -14,13 +14,13 @@ src/                   library modules, all in namespace sim
   ode.blood              fixed-step Euler, midpoint, RK4
   adaptive.blood         DOPRI5 stepper/driver, Options, Report, StopReason, first-step helper
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
-  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23/Rodas4/Rodas5 stiff stepper/drivers (direct + matrix-free + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling, matrix-free Rodas observability
-  events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 and the ROS23/Rodas4/Rodas5 event drivers
+  stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23/Rodas4/Rodas5 stiff stepper/drivers (direct + matrix-free + adaptive-preconditioned), adaptive variable-step BDF2, cubic Hermite dense output, observers, requested-time sampling, matrix-free Rodas observability
+  events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23, ROS23/Rodas4/Rodas5 event drivers and bdf2_event
   hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3, stiff ROS23/Rodas4/Rodas5 callbacks (including matrix-free paths) and multi-event stiff hybrids
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
-  segments.blood         rk45_segments / rk853_segments / stiff segments per-step Dense<S>, Dense853<S>, Ros23Dense<S> callbacks for buffering/plotting
+  segments.blood         rk45_segments / rk853_segments / stiff and BDF2 segments per-step Dense<S>, Dense853<S>, Ros23Dense<S> callbacks for buffering/plotting
   mechanics.blood        Particle, symplectic Euler, Verlet, Yoshida-4, Yoshida-6, Hermite interpolation
   nbody.blood            Body, pairwise gravity, N-body leapfrog, energy
   bench.blood            bench_* entry points for blood bench
@@ -289,9 +289,14 @@ Rodas4/Rodas5 path (`rodas4_jf`, `rodas4_ap`, `rodas5_jf`, `rodas5_ap`) exposes 
 `_times`, `_segments`, `_event` and `_hybrid` contracts on its `Ros23Dense` output: parity with
 its plain driver when no event fires, backward runs, custom `InnerProduct`/
 `AdaptivePreconditioner<M>` states, exact `nfev` including Krylov and `prepare` calls, and no
-extra field calls for sampling, root location or segments. `docs/STIFF.md` records method notes,
-measured tables and limits (ROS23/Rodas4/Rodas5 dense output, sampling, observers, events,
-hybrids and segments exist; Radau IIA/BDF and multi-event stiff hybrids are future work).
+extra field calls for sampling, root location or segments. `bdf2` provides an adaptive variable-step L-stable second-order BDF solver on
+`S: Implicit<M>`: backward Euler starts the history, variable-step BDF2 uses simplified Newton
+with one `Implicit<M>` factor per full/half solve, and Richardson comparison of the full step
+with two half steps supplies the local error estimate. Accepted steps feed the same
+`Ros23Dense` output to `bdf2_each`, `bdf2_times`, `bdf2_segments` and `bdf2_event`, with exact
+`nfev` over every full/half-solve evaluation. `docs/STIFF.md` records method notes, measured
+tables and limits (ROS23/Rodas4/Rodas5/BDF2 dense output, sampling, observers, events, hybrids
+and segments exist; matrix-free BDF and higher-order BDF/Radau IIA are future work).
 
 ## Benchmarks
 

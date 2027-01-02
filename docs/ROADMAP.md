@@ -51,13 +51,15 @@
 | 0.39.0 | Matrix-free Rodas4/Rodas5 observability surface (`_each`, `_times`, `_segments`, `_event`, `_hybrid` on `rodas4_jf`, `rodas4_ap`, `rodas5_jf`, `rodas5_ap`) with exact `nfev`, backward and custom-state tests |
 | 0.40.0 | Multi-event hybrid drivers for all three ROS23 paths (`ros23_*_hybrid2`/`3`) with independent directions/probes, earliest-hit and tie selection, backward/Reset parity, exact `nfev` and zero-allocation tests |
 | 0.41.0 | Multi-event hybrid drivers for all Rodas4/Rodas5 paths (`rodas4_*_hybrid2`/`3`, `rodas5_*_hybrid2`/`3`) with exact driver/`nfev` parity, Reset/backward/zero-allocation tests and docs updates |
+| 0.42.0 | Adaptive variable-step BDF2 (`bdf2`, `bdf2_each`, `bdf2_times`, `bdf2_segments`, `bdf2_event`) with Richardson error control, cubic Hermite dense output, exact `nfev`, backward/zero-allocation tests and docs updates |
 
 The live queue for the continuous goal loop is [ISSUES.md](ISSUES.md); its protocol is
 [LOOP.md](LOOP.md). The roadmap below is the strategy that seeds it.
 
 ## Next priorities
 
-1. **Stiff follow-ups.** Radau IIA or BDF methods, driven by the ledger.
+1. **Stiff follow-ups.** Higher-order BDF or Radau IIA methods and matrix-free BDF, driven by
+   the ledger.
 
 ## Non-goals for now
 
