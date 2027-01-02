@@ -5,7 +5,7 @@
 output, root finding and diagnostics. It additionally owns a small symplectic particle layer and
 runs under Blood's `Space` trait with no allocation.
 
-## Feature matrix (sim v0.40.0; other libraries checked 2026-12-30)
+## Feature matrix (sim v0.41.0; other libraries checked 2026-12-30)
 
 Compared versions: SciPy 1.18.1 (`solve_ivp`), Rust `ode_solvers` 0.6.3, Boost.Odeint as shipped
 in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKODE).
@@ -19,7 +19,7 @@ in Boost 1.93.0, DifferentialEquations.jl 8.1.2, and SUNDIALS 7.9.0 (CVODE/ARKOD
 | Controller | PI (default) or I, Hairer-style initial step, `dt0` override | I-controller + initial-step heuristic | PI (`beta` default 0.04), auto `h` | controlled RK steppers | adaptive controllers | pluggable `SUNAdaptController` |
 | Dense output | quartic DOPRI5, degree-7 DOP853, cubic Hermite ROS23 steps and particles | RK45 quartic, DOP853 order 7, Radau cubic | Dopri5 order 4, Dopri853 order 7 | DOPRI5 dense output | high-order interpolation, `sol(t)` | `CVodeGetDky`, ARKODE interpolation |
 | FSAL reuse | DOPRI5 and DOP853 | yes | yes | yes | yes | method dependent |
-| Events / root finding | terminal events on DOPRI5, DOP853 and all ROS23/Rodas4/Rodas5 dense outputs (direct, matrix-free and adaptive-preconditioned); hybrid Continue/Stop/Reset on DOPRI5, DOP853 and all ROS23/Rodas4/Rodas5 paths, with up to three independent named events on DOPRI5, DOP853 and all ROS23 paths | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
+| Events / root finding | terminal events on DOPRI5, DOP853 and all ROS23/Rodas4/Rodas5 dense outputs (direct, matrix-free and adaptive-preconditioned); hybrid Continue/Stop/Reset on DOPRI5, DOP853 and all ROS23/Rodas4/Rodas5 paths, with up to three independent named events on DOPRI5, DOP853 and every stiff path | `events` with terminal/direction | - | observer only | `ContinuousCallback`, `DiscreteCallback`, `VectorContinuousCallback` | `CVodeRootInit` |
 | Output / observer | `rk45_each`/`rk853_each`, `_each`/`_times`/`_segments` on all ROS23 and Rodas4/Rodas5 paths (direct, matrix-free, adaptive-preconditioned), `locate_event`/`locate_event853`/`locate_event_ros23` | `t_eval`, `dense_output` | `Dense`/`Sparse` output, continuous output model | `integrate_*` observers, `integrate_times` | `saveat`, `dense`, `tstops` | `tout` + interpolation |
 | Backward time | yes (explicit and stiff drivers, events, observers/samplers/segments, hybrids) | yes | yes | yes | yes | yes |
 | Diagnostics | `StopReason`, exact `nfev`, `steps`, `rejected`, `dt_next` | `status`, `message`, `success`, `nfev` | `Result<Stats, IntegrationError>` | exceptions / `no_progress` | `retcode` | return codes |

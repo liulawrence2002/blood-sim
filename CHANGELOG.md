@@ -3,6 +3,23 @@
 All notable changes to `sim` are recorded here. Versions before 1.0 may change APIs without
 backward compatibility.
 
+## 0.41.0 - 2027-01-01
+
+### Added
+
+- Multi-event hybrid drivers for all six Rodas4/Rodas5 paths in `src/hybrid.blood`:
+  `rodas4_hybrid2`/`rodas4_hybrid3`, `rodas4_jf_hybrid2`/`rodas4_jf_hybrid3`,
+  `rodas4_ap_hybrid2`/`rodas4_ap_hybrid3`, `rodas5_hybrid2`/`rodas5_hybrid3`,
+  `rodas5_jf_hybrid2`/`rodas5_jf_hybrid3` and `rodas5_ap_hybrid2`/`rodas5_ap_hybrid3`. They
+  provide two/three named events per accepted step on cubic Hermite `Ros23Dense` output with
+  independent per-event directions and root-at-start probes, earliest-hit selection with
+  lower-index ties, `(index, EventHit)` callbacks and `last_event`, Continue/Stop/Reset,
+  backward runs, exact `nfev` and parity with the plain drivers when no event fires.
+- 5 new tests in `src/tests/stiff_rodas_multi_hybrid_tests.blood` (249 total) covering Rodas4
+  and Rodas5 two/three-event selection and direction filtering, ties, backward runs, Reset and
+  no-crossing `nfev` parity with the plain drivers across all six paths, zero spans and zero
+  allocation.
+
 ## 0.40.0 - 2027-01-01
 
 ### Added

@@ -28,7 +28,7 @@ Built and tested with Blood `0.0.30`.
 | `dop853_hybrid.blood` | `rk853_hybrid`, `rk853_hybrid2`, `rk853_hybrid3` (DOP853 Continue/Stop/Reset callbacks and bounded multi-event drivers reusing `EventAction<S>`/`HybridReport<S>`) |
 | `stiff.blood` | `InnerProduct`, `Implicit<M>`, `AdaptivePreconditioner<M>`, `ROS23_D`, `ROS23_E32`, `RODAS4_GAMMA`, `Ros23Dense<S>`, `Ros23Step<S>`, `ros23_step`, `ros23`, `ros23_each`, `ros23_times`, `ros23_jf_step`, `ros23_jf`, `ros23_jf_each`, `ros23_jf_times`, `ros23_ap_step`, `ros23_ap`, `ros23_ap_each`, `ros23_ap_times`, `rodas4_step`, `rodas4`, `rodas4_jf_step`, `rodas4_jf`, `rodas4_jf_each`, `rodas4_jf_times`, `rodas4_ap_step`, `rodas4_ap`, `rodas4_ap_each`, `rodas4_ap_times`, `RODAS5_GAMMA`, `rodas5_step`, `rodas5`, `rodas5_each`, `rodas5_times`, `rodas5_jf_step`, `rodas5_jf`, `rodas5_jf_each`, `rodas5_jf_times`, `rodas5_ap_step`, `rodas5_ap`, `rodas5_ap_each`, `rodas5_ap_times` |
 | `events.blood` | `Direction`, `EventOptions`, `EventHit<S>`, `EventReport<S>`, `locate_event`, `rk45_event`, `locate_event853`, `rk853_event`, `locate_event_ros23`, `ros23_event`, `ros23_jf_event`, `ros23_ap_event`, `rodas4_jf_event`, `rodas4_ap_event`, `rodas5_event`, `rodas5_jf_event`, `rodas5_ap_event` |
-| `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `ros23_hybrid`, `ros23_hybrid2`, `ros23_hybrid3`, `ros23_jf_hybrid`, `ros23_jf_hybrid2`, `ros23_jf_hybrid3`, `ros23_ap_hybrid`, `ros23_ap_hybrid2`, `ros23_ap_hybrid3`, `rodas4_hybrid`, `rodas4_jf_hybrid`, `rodas4_ap_hybrid`, `rodas5_hybrid`, `rodas5_jf_hybrid`, `rodas5_ap_hybrid` (continue, stop and state-reset callbacks, including bounded multi-event drivers and stiff dense-output hybrids) |
+| `hybrid.blood` | `EventAction<S>`, `HybridReport<S>`, `rk45_hybrid`, `rk45_hybrid2`, `rk45_hybrid3`, `ros23_hybrid`, `ros23_hybrid2`, `ros23_hybrid3`, `ros23_jf_hybrid`, `ros23_jf_hybrid2`, `ros23_jf_hybrid3`, `ros23_ap_hybrid`, `ros23_ap_hybrid2`, `ros23_ap_hybrid3`, `rodas4_hybrid`, `rodas4_hybrid2`, `rodas4_hybrid3`, `rodas4_jf_hybrid`, `rodas4_jf_hybrid2`, `rodas4_jf_hybrid3`, `rodas4_ap_hybrid`, `rodas4_ap_hybrid2`, `rodas4_ap_hybrid3`, `rodas5_hybrid`, `rodas5_hybrid2`, `rodas5_hybrid3`, `rodas5_jf_hybrid`, `rodas5_jf_hybrid2`, `rodas5_jf_hybrid3`, `rodas5_ap_hybrid`, `rodas5_ap_hybrid2`, `rodas5_ap_hybrid3` (continue, stop and state-reset callbacks, including bounded multi-event drivers and stiff dense-output hybrids) |
 | `observe.blood` | `rk45_each` (accepted-step observer and trajectory recorder) |
 | `times.blood` | `rk45_times` (dense-output sampling at requested times) |
 | `segments.blood` | `rk45_segments`, `rk853_segments`, `ros23_segments`, `ros23_jf_segments`, `ros23_ap_segments`, `rodas4_segments`, `rodas4_jf_segments`, `rodas4_ap_segments`, `rodas5_segments`, `rodas5_jf_segments`, `rodas5_ap_segments` (per-step dense interpolant segments for buffering or plotting) |
@@ -266,8 +266,8 @@ let report = sim.ros23(prothero, 0.0, 1.0, 1.0, options)   // ~645 steps vs ~30,
   custom `InnerProduct.jvp` hooks can supply analytic Jacobian products and
   `InnerProduct.precondition`/`apply_preconditioner` hooks can supply right preconditioners;
   built-in vector states get the full shifted-system inverse as a preconditioner while scalars
-  use identity. Radau IIA/BDF methods and multi-event Rodas4/Rodas5 hybrids are future work. See
-  [docs/STIFF.md](docs/STIFF.md) for method notes, measured tables and references.
+  use identity. Radau IIA/BDF methods are future work. See [docs/STIFF.md](docs/STIFF.md) for
+  method notes, measured tables and references.
 
 ## Events (`rk45_event`, `locate_event`, `rk853_event`, `locate_event853`)
 
@@ -360,12 +360,14 @@ let report = sim.rk45_hybrid(cannon, ground, 0.0, math.DVec2.new(0.0, 10.0), 100
   because each event has its own direction. For more than three events, use the scalar product
   shape: combine `g_a * g_b` with `Direction.Any` and dispatch in the single-event callback from
   the hit state; direction then applies to the product and tangential roots still need a sign
-  change. The direct, matrix-free and adaptive-preconditioned ROS23 paths provide the same
-  two/three-event surface through `ros23_hybrid2`/`ros23_hybrid3`, `ros23_jf_hybrid2`/
-  `ros23_jf_hybrid3` and `ros23_ap_hybrid2`/`ros23_ap_hybrid3` on cubic Hermite `Ros23Dense`
-  output, with independent per-event directions and root-at-start probes, earliest-hit selection
-  with lower-index ties, no extra field calls for interior crossings, and `+1` in `nfev` per
-  `Reset`.
+  change. Every stiff path provides the same two/three-event surface on cubic Hermite
+  `Ros23Dense` output: `ros23_hybrid2`/`ros23_hybrid3`, `ros23_jf_hybrid2`/`ros23_jf_hybrid3`,
+  `ros23_ap_hybrid2`/`ros23_ap_hybrid3`, `rodas4_hybrid2`/`rodas4_hybrid3`,
+  `rodas4_jf_hybrid2`/`rodas4_jf_hybrid3`, `rodas4_ap_hybrid2`/`rodas4_ap_hybrid3`,
+  `rodas5_hybrid2`/`rodas5_hybrid3`, `rodas5_jf_hybrid2`/`rodas5_jf_hybrid3` and
+  `rodas5_ap_hybrid2`/`rodas5_ap_hybrid3`, with independent per-event directions and
+  root-at-start probes, earliest-hit selection with lower-index ties, no extra field calls for
+  interior crossings, and `+1` in `nfev` per `Reset`.
 - **DOP853 hybrid**: `sim.rk853_hybrid(f, event, t0, y0, t1, options, event_options, on_event)`
   provides the same Continue/Stop/Reset callbacks on `Dense853` (forward and backward,
   configurable `probe`, signed `Reset` cap, zero allocation with a no-op path); the `rk853_hybrid2`
@@ -558,7 +560,7 @@ let between = p0.hermite(p1, dt, 0.5) // u = 0.5 -> halfway between the states
   requested times; `ros23_event`/`ros23_jf_event` require finite positive `event_options.tol`
   and positive `max_iter`. The matrix-free Rodas4/Rodas5 `_each`, `_times`, `_segments`, `_event`
   and `_hybrid` drivers use the same preconditions and options as their plain drivers.
-- Not shipped yet: Radau IIA/BDF stiff methods and multi-event Rodas4/Rodas5 hybrids.
+- Not shipped yet: Radau IIA/BDF stiff methods.
 
 ## Comparison with other ecosystems
 
@@ -583,7 +585,7 @@ push and record.
 | Controller and first step | PI or I controller, Hairer-style initial step, `dt0` override | PI controllers, initial-step heuristics |
 | Dense output | quartic (DOPRI5), degree-7 (DOP853), cubic Hermite (ROS23 steps and particles) | yes (orders 4-7) |
 | FSAL reuse | yes (DOPRI5 and DOP853) | yes |
-| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; terminal events and hybrids on all ROS23 paths and matrix-free Rodas4/Rodas5 paths (plus direct Rodas4/Rodas5); up to 3 independent named events on DOPRI5, DOP853 and all ROS23 paths | SciPy events, DiffEq callbacks, CVODE rootfinding |
+| Events / root finding | terminal events and hybrid continue/stop/reset callbacks on DOPRI5 and DOP853 dense output; terminal events and hybrids on all ROS23 paths and matrix-free Rodas4/Rodas5 paths (plus direct Rodas4/Rodas5); up to 3 independent named events on DOPRI5, DOP853 and every ROS23/Rodas4/Rodas5 path | SciPy events, DiffEq callbacks, CVODE rootfinding |
 | Output / observer | `rk45_each`, `locate_event` | `t_eval`, observers, `integrate_times`, `saveat` |
 | Backward integration | yes (`rk45`, `rk853`, observers/samplers/segments, `rk45_event`/`rk853_event`, `rk45_hybrid`/`rk853_hybrid`) | yes |
 | Diagnostics | `stop` reason and exact `nfev` | status/message, stats, retcodes |
@@ -593,8 +595,7 @@ push and record.
 | Stiff / implicit | `ros23` / `ros23_jf` (L-stable Rosenbrock order 2, direct factor or matrix-free BiCGSTAB) | Radau, BDF, Rosenbrock, CVODE |
 | Allocation-free steps | yes (verified with `@budget`) | depends on state type |
 
-Next steps, in priority order: Radau IIA or BDF stiff methods and multi-event Rodas4/Rodas5
-hybrids (`docs/STIFF.md`).
+Next steps, in priority order: Radau IIA or BDF stiff methods (`docs/STIFF.md`).
 
 ## Examples
 
@@ -610,10 +611,10 @@ blood run examples.stiff.main    # ROS23 vs DOPRI5 on the stiff Prothero-Robinso
 
 ## Using it
 
-Blood has no central registry: add the package straight from this repository's `v0.40.0` tag:
+Blood has no central registry: add the package straight from this repository's `v0.41.0` tag:
 
 ```sh
-blood pkg add github:liulawrence2002/blood-sim@v0.40.0 --name sim
+blood pkg add github:liulawrence2002/blood-sim@v0.41.0 --name sim
 ```
 
 (`--name sim` is needed because the repository name `blood-sim` differs from the package name.)
@@ -651,8 +652,8 @@ Tests live in `src/tests/*_tests.blood` (`ode_tests.blood`, `mechanics_tests.blo
 `segments_tests.blood`, `dop853_segments_tests.blood`, `hybrid_robustness_tests.blood`,
 `dop853_hybrid_tests.blood`, `stiff_segments_tests.blood`, `stiff_hybrid_tests.blood`,
 `rodas4_mf_tests.blood`, `rodas5_tests.blood`, `rodas5_surface_tests.blood`,
-`rodas5_mf_tests.blood`, `stiff_mf_surface_tests.blood`, `stiff_multi_hybrid_tests.blood`):
-244 tests
+`rodas5_mf_tests.blood`, `stiff_mf_surface_tests.blood`, `stiff_multi_hybrid_tests.blood`,
+`stiff_rodas_multi_hybrid_tests.blood`): 249 tests
 covering convergence order of every stepper (Euler, midpoint, RK4, DOPRI5, DOP853, ROS23 in
 fixed-step and driver form, symplectic Euler, Verlet, Yoshida-4, and Hermite position/velocity),
 exact solutions, symplectic energy envelopes, time reversibility including time-dependent
@@ -676,9 +677,9 @@ linear/nonlinear/L-stable/Prothero-Robinson/particle cases plus single-precision
 precision-aware matrix-free paths, custom `jvp` and preconditioner hooks, ROS23 cubic Hermite
 dense output with exact `nfev` and stop reasons, ROS23 requested-time sampling, accepted-step
 observers and terminal events on all ROS23 paths, Rodas4/Rodas5 direct and matrix-free
-observability, segments, events, hybrids, ROS23 two/three-event multi-event hybrids and
-custom-state coverage (forward/backward, duplicates, validation, exhaustion, particle/custom
-states, rejected-attempt suppression, endpoint/t0 roots),
+observability, segments, events, hybrids, two/three-event multi-event hybrids on all stiff
+paths and custom-state coverage (forward/backward, duplicates, validation, exhaustion,
+particle/custom states, rejected-attempt suppression, endpoint/t0 roots),
 overflow/subnormal span handling, non-finite derivatives, zero-allocation budgets, and Hermite
 interpolation. `blood bench` discovers the `sim.bench_*` benchmarks in `src/bench.blood`;
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md) records a reference baseline, the machine used and the

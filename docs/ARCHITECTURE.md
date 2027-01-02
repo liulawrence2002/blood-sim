@@ -16,7 +16,7 @@ src/                   library modules, all in namespace sim
   dop853.blood           DOP853 stepper, driver, rk853_each observer, rk853_times sampler, degree-7 dense output
   stiff.blood            InnerProduct, Implicit<M>, AdaptivePreconditioner<M>, ROS23/Rodas4/Rodas5 stiff stepper/drivers (direct + matrix-free + adaptive-preconditioned), cubic Hermite dense output, observers, requested-time sampling, matrix-free Rodas observability
   events.blood           terminal event location and rk45_event, locate_event853 / rk853_event, locate_event_ros23 and the ROS23/Rodas4/Rodas5 event drivers
-  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3, stiff ROS23/Rodas4/Rodas5 callbacks (including matrix-free paths) and ROS23 multi-event hybrids
+  hybrid.blood           EventAction / HybridReport / rk45_hybrid, rk45_hybrid2, rk45_hybrid3, stiff ROS23/Rodas4/Rodas5 callbacks (including matrix-free paths) and multi-event stiff hybrids
   dop853_hybrid.blood    rk853_hybrid, rk853_hybrid2, rk853_hybrid3 callbacks on Dense853
   observe.blood          rk45_each accepted-step observer
   times.blood            rk45_times requested-time dense sampling
@@ -164,10 +164,10 @@ controller.
   `rodas4_hybrid` (plus the Rodas4/Rodas5 matrix-free and direct variants) reuse
   `ros23_hybrid_candidate` on `Ros23Dense` (cubic Hermite bisection and `EventOptions.probe`
   root-at-start probing) with the same `EventAction`/`HybridReport` and backward/`Reset`
-  contracts as the explicit drivers. `ros23_hybrid2`/`ros23_hybrid3`, `ros23_jf_hybrid2`/
-  `ros23_jf_hybrid3` and `ros23_ap_hybrid2`/`ros23_ap_hybrid3` add bounded two/three-event
-  dispatch using `hybrid_pick2`/`hybrid_pick3` with independent per-event directions and
-  probes, earliest-hit selection and lower-index ties, keeping `last_event` and exact `nfev`.
+  contracts as the explicit drivers. Every stiff path adds bounded two/three-event dispatch
+  (`ros23_*_hybrid2`/`3`, `rodas4_*_hybrid2`/`3`, `rodas5_*_hybrid2`/`3`) using
+  `hybrid_pick2`/`hybrid_pick3` with independent per-event directions and probes, earliest-hit
+  selection and lower-index ties, keeping `last_event` and exact `nfev`.
   Interior crossings cost no extra field calls; `Reset` re-evaluates `f` once at the reset state
   (+1 in `nfev`) and caps the signed step by the remaining interval; no-crossing runs match
   their plain stiff drivers exactly.

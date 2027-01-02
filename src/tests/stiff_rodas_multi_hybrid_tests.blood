@@ -1,0 +1,250 @@
+﻿/// Hermetic tests for Rodas4/Rodas5 multi-event hybrid drivers.
+namespace sim.tests
+
+priv fn rmh_drop(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn rmh_ground(t: f64, y: f64) -> f64 { y }
+
+priv fn rmh_time05(t: f64, y: f64) -> f64 { t - 0.5 }
+
+priv fn rmh_time15(t: f64, y: f64) -> f64 { t - 1.5 }
+
+priv fn rmh_never(t: f64, y: f64) -> f64 { -1.0 }
+
+priv fn rmh_cont2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Continue }
+
+priv fn rmh_stop2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Stop }
+
+priv fn rmh_reset2(index: u64, hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Reset(1.0) }
+
+priv fn rmh_reset1(hit: sim.EventHit<f64>) -> sim.EventAction<f64> { sim.EventAction.Reset(1.0) }
+
+test "Rodas4 multi-event hybrids select earliest crossing and per-event directions" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let fall: sim.Direction = sim.Direction.Falling
+    let rise: sim.Direction = sim.Direction.Rising
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let dord: Vec<u64> = []
+    let jord: Vec<u64> = []
+    let aord: Vec<u64> = []
+    let d = sim.rodas4_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        dord.push(i)
+        sim.EventAction.Continue
+    }
+    let j = sim.rodas4_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        jord.push(i)
+        sim.EventAction.Continue
+    }
+    let a = sim.rodas4_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        aord.push(i)
+        sim.EventAction.Continue
+    }
+    for r in [d, j, a] {
+        assert !r.stopped && !r.exhausted && r.stop == sim.StopReason.ReachedEnd
+        assert r.events == 2u64 && r.last_event == Option.Some(0u64)
+        assert r.t == 2.0 && near(r.state, -1.0, 1.0e-7) && near(r.g, -1.0, 1.0e-7)
+    }
+    assert dord.len() == 2u64 && dord[0] == 1u64 && dord[1] == 0u64
+    assert jord.len() == 2u64 && jord[0] == 1u64 && jord[1] == 0u64
+    assert aord.len() == 2u64 && aord[0] == 1u64 && aord[1] == 0u64
+
+    // Direction filter: event b never fires when set to Falling.
+    let fd = sim.rodas4_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let fj = sim.rodas4_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let fa = sim.rodas4_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    for r in [fd, fj, fa] {
+        assert r.events == 1u64 && r.last_event == Option.Some(0u64) && r.t == 2.0
+    }
+
+    let sd = sim.rodas4_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev, rmh_stop2)
+    let sj = sim.rodas4_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev, rmh_stop2)
+    let sa = sim.rodas4_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev, rmh_stop2)
+    for r in [sd, sj, sa] {
+        assert r.stopped && r.stop == sim.StopReason.Event && r.events == 1u64
+        assert r.last_event == Option.Some(1u64)
+        assert near(r.t, 0.5, 1.0e-6) && near(r.state, 0.5, 1.0e-6)
+    }
+}
+
+test "Rodas5 multi-event hybrids select earliest crossing and per-event directions" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let fall: sim.Direction = sim.Direction.Falling
+    let rise: sim.Direction = sim.Direction.Rising
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let dord: Vec<u64> = []
+    let jord: Vec<u64> = []
+    let aord: Vec<u64> = []
+    let d = sim.rodas5_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        dord.push(i)
+        sim.EventAction.Continue
+    }
+    let j = sim.rodas5_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        jord.push(i)
+        sim.EventAction.Continue
+    }
+    let a = sim.rodas5_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        aord.push(i)
+        sim.EventAction.Continue
+    }
+    for r in [d, j, a] {
+        assert !r.stopped && !r.exhausted && r.stop == sim.StopReason.ReachedEnd
+        assert r.events == 2u64 && r.last_event == Option.Some(0u64)
+        assert r.t == 2.0 && near(r.state, -1.0, 1.0e-7) && near(r.g, -1.0, 1.0e-7)
+    }
+    assert dord.len() == 2u64 && dord[0] == 1u64 && dord[1] == 0u64
+    assert jord.len() == 2u64 && jord[0] == 1u64 && jord[1] == 0u64
+    assert aord.len() == 2u64 && aord[0] == 1u64 && aord[1] == 0u64
+
+    let fd = sim.rodas5_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let fj = sim.rodas5_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let fa = sim.rodas5_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    for r in [fd, fj, fa] {
+        assert r.events == 1u64 && r.last_event == Option.Some(0u64) && r.t == 2.0
+    }
+
+    let sd = sim.rodas5_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev, rmh_stop2)
+    let sj = sim.rodas5_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev, rmh_stop2)
+    let sa = sim.rodas5_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 2.0, opts, ev, rmh_stop2)
+    for r in [sd, sj, sa] {
+        assert r.stopped && r.stop == sim.StopReason.Event && r.events == 1u64
+        assert r.last_event == Option.Some(1u64)
+        assert near(r.t, 0.5, 1.0e-6) && near(r.state, 0.5, 1.0e-6)
+    }
+}
+
+test "Rodas4 and Rodas5 hybrid3 report three events, ties and backward runs" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let fall: sim.Direction = sim.Direction.Falling
+    let rise: sim.Direction = sim.Direction.Rising
+    let any: sim.Direction = sim.Direction.Any
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let order: Vec<u64> = []
+    let r4d = sim.rodas4_hybrid3(rmh_drop, rmh_time05, rise, rmh_ground, fall, rmh_time15, rise, 0.0, 1.0, 2.0, opts, ev) { i, _ =>
+        order.push(i)
+        sim.EventAction.Continue
+    }
+    let r4j = sim.rodas4_jf_hybrid3(rmh_drop, rmh_time05, rise, rmh_ground, fall, rmh_time15, rise, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let r4a = sim.rodas4_ap_hybrid3(rmh_drop, rmh_time05, rise, rmh_ground, fall, rmh_time15, rise, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let r5d = sim.rodas5_hybrid3(rmh_drop, rmh_time05, rise, rmh_ground, fall, rmh_time15, rise, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let r5j = sim.rodas5_jf_hybrid3(rmh_drop, rmh_time05, rise, rmh_ground, fall, rmh_time15, rise, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let r5a = sim.rodas5_ap_hybrid3(rmh_drop, rmh_time05, rise, rmh_ground, fall, rmh_time15, rise, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    for r in [r4d, r4j, r4a, r5d, r5j, r5a] {
+        assert !r.stopped && r.events == 3u64 && r.last_event == Option.Some(2u64)
+        assert r.t == 2.0 && near(r.state, -1.0, 1.0e-7)
+    }
+    assert order.len() == 3u64 && order[0] == 0u64 && order[1] == 1u64 && order[2] == 2u64
+
+    let tie4 = sim.rodas4_hybrid3(rmh_drop, rmh_ground, fall, rmh_ground, fall, rmh_ground, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    let tie5 = sim.rodas5_ap_hybrid3(rmh_drop, rmh_ground, fall, rmh_ground, fall, rmh_ground, fall, 0.0, 1.0, 2.0, opts, ev, rmh_cont2)
+    assert tie4.events == 1u64 && tie4.last_event == Option.Some(0u64)
+    assert tie5.events == 1u64 && tie5.last_event == Option.Some(0u64)
+
+    let bord: Vec<u64> = []
+    let back4 = sim.rodas4_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 2.0, -1.0, 0.0, opts, ev) { i, _ =>
+        bord.push(i)
+        sim.EventAction.Continue
+    }
+    assert !back4.stopped && back4.events == 2u64 && back4.last_event == Option.Some(1u64)
+    assert back4.t == 0.0 && near(back4.state, 1.0, 1.0e-7)
+    assert bord.len() == 2u64 && bord[0] == 0u64 && bord[1] == 1u64
+    let back5 = sim.rodas5_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time15, rise, 2.0, -1.0, 0.0, opts, ev, rmh_stop2)
+    assert back5.stopped && back5.events == 1u64 && back5.last_event == Option.Some(1u64)
+    assert near(back5.t, 1.5, 1.0e-6) && near(back5.state, -0.5, 1.0e-6)
+
+    let zero = sim.rodas5_ap_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 2.0, 5.0, 2.0, opts, ev, rmh_stop2)
+    assert zero.events == 0u64 && zero.nfev == 0u64 && zero.state == 5.0
+}
+
+test "Rodas multi-event hybrids handle Reset and no-crossing parity with exact nfev" {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-8, atol: 1.0e-11, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let fall: sim.Direction = sim.Direction.Falling
+    let any: sim.Direction = sim.Direction.Any
+    let ev: sim.EventOptions = sim.EventOptions.default()
+
+    let s4d = sim.rodas4_hybrid(rmh_drop, rmh_ground, 0.0, 1.0, 4.5, opts, ev, rmh_reset1)
+    let m4d = sim.rodas4_hybrid2(rmh_drop, rmh_ground, fall, rmh_never, any, 0.0, 1.0, 4.5, opts, ev, rmh_reset2)
+    let s4j = sim.rodas4_jf_hybrid(rmh_drop, rmh_ground, 0.0, 1.0, 4.5, opts, ev, rmh_reset1)
+    let m4j = sim.rodas4_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_never, any, 0.0, 1.0, 4.5, opts, ev, rmh_reset2)
+    let s4a = sim.rodas4_ap_hybrid(rmh_drop, rmh_ground, 0.0, 1.0, 4.5, opts, ev, rmh_reset1)
+    let m4a = sim.rodas4_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_never, any, 0.0, 1.0, 4.5, opts, ev, rmh_reset2)
+    let s5d = sim.rodas5_hybrid(rmh_drop, rmh_ground, 0.0, 1.0, 4.5, opts, ev, rmh_reset1)
+    let m5d = sim.rodas5_hybrid2(rmh_drop, rmh_ground, fall, rmh_never, any, 0.0, 1.0, 4.5, opts, ev, rmh_reset2)
+    let s5j = sim.rodas5_jf_hybrid(rmh_drop, rmh_ground, 0.0, 1.0, 4.5, opts, ev, rmh_reset1)
+    let m5j = sim.rodas5_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_never, any, 0.0, 1.0, 4.5, opts, ev, rmh_reset2)
+    let s5a = sim.rodas5_ap_hybrid(rmh_drop, rmh_ground, 0.0, 1.0, 4.5, opts, ev, rmh_reset1)
+    let m5a = sim.rodas5_ap_hybrid2(rmh_drop, rmh_ground, fall, rmh_never, any, 0.0, 1.0, 4.5, opts, ev, rmh_reset2)
+    let pairs: [(sim.HybridReport<f64>, sim.HybridReport<f64>)] = [
+        (s4d, m4d), (s4j, m4j), (s4a, m4a), (s5d, m5d), (s5j, m5j), (s5a, m5a),
+    ]
+    for pair in pairs {
+        let single = pair.0
+        let multi = pair.1
+        assert !multi.stopped && multi.events == 4u64 && multi.last_event == Option.Some(0u64)
+        assert near(multi.state, 0.5, 1.0e-5) && multi.t == 4.5
+        assert multi.steps == single.steps && multi.rejected == single.rejected
+        assert multi.nfev == single.nfev
+    }
+
+    let p4d = sim.rodas4(rmh_drop, 0.0, 1.0, 0.5, opts)
+    let n4d = sim.rodas4_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    let n4d3 = sim.rodas4_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    assert !n4d.stopped && n4d.events == 0u64 && n4d.steps == p4d.steps && n4d.nfev == p4d.nfev
+    assert n4d3.steps == p4d.steps && n4d3.nfev == p4d.nfev
+    let p4j = sim.rodas4_jf(rmh_drop, 0.0, 1.0, 0.5, opts)
+    let n4j = sim.rodas4_jf_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    let n4j3 = sim.rodas4_jf_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    assert n4j.steps == p4j.steps && n4j.nfev == p4j.nfev && n4j.state == p4j.state
+    assert n4j3.steps == p4j.steps && n4j3.nfev == p4j.nfev
+    let p4a = sim.rodas4_ap(rmh_drop, 0.0, 1.0, 0.5, opts)
+    let n4a = sim.rodas4_ap_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    assert n4a.steps == p4a.steps && n4a.nfev == p4a.nfev && n4a.state == p4a.state
+    let p5d = sim.rodas5(rmh_drop, 0.0, 1.0, 0.5, opts)
+    let n5d = sim.rodas5_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    let n5d3 = sim.rodas5_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    assert n5d.steps == p5d.steps && n5d.nfev == p5d.nfev
+    assert n5d3.steps == p5d.steps && n5d3.nfev == p5d.nfev
+    let p5j = sim.rodas5_jf(rmh_drop, 0.0, 1.0, 0.5, opts)
+    let n5j = sim.rodas5_jf_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    let n5j3 = sim.rodas5_jf_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    assert n5j.steps == p5j.steps && n5j.nfev == p5j.nfev && n5j.state == p5j.state
+    assert n5j3.steps == p5j.steps && n5j3.nfev == p5j.nfev
+    let p5a = sim.rodas5_ap(rmh_drop, 0.0, 1.0, 0.5, opts)
+    let n5a = sim.rodas5_ap_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    let n5a3 = sim.rodas5_ap_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_stop2)
+    assert n5a.steps == p5a.steps && n5a.nfev == p5a.nfev && n5a.state == p5a.state
+    assert n5a3.steps == p5a.steps && n5a3.nfev == p5a.nfev
+
+    let zero = sim.rodas4_ap_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 2.0, 5.0, 2.0, opts, ev, rmh_stop2)
+    assert zero.events == 0u64 && zero.nfev == 0u64 && zero.last_event == Option.None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rmh_once() -> f64 {
+    let opts: sim.Options = sim.Options { rtol: 1.0e-6, atol: 1.0e-9, dt0: 0.05, dt_max: 0.1, ..sim.Options.default() }
+    let ev: sim.EventOptions = sim.EventOptions.default()
+    let any = sim.Direction.Any
+    let fall = sim.Direction.Falling
+    let rise = sim.Direction.Rising
+    let a = sim.rodas4_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let b = sim.rodas4_jf_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let c = sim.rodas4_ap_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let d = sim.rodas5_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let e = sim.rodas5_jf_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let f = sim.rodas5_ap_hybrid2(rmh_drop, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let g = sim.rodas4_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let h = sim.rodas4_jf_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let i = sim.rodas4_ap_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let j = sim.rodas5_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let k = sim.rodas5_jf_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let l = sim.rodas5_ap_hybrid3(rmh_drop, rmh_never, any, rmh_never, any, rmh_never, any, 0.0, 1.0, 0.5, opts, ev, rmh_cont2).state
+    let m = sim.rodas4_jf_hybrid2(rmh_drop, rmh_ground, fall, rmh_time05, rise, 0.0, 1.0, 1.5, opts, ev, rmh_stop2).t
+    a + b + c + d + e + f + g + h + i + j + k + l + m
+}
+
+test "Rodas multi-event hybrids allocate nothing" {
+    let v = rmh_once()
+    assert std.f64.is_finite(v) && v != 0.0
+}
